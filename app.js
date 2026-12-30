@@ -429,17 +429,22 @@
 
   function changed(cmd, event) {
     if (cmd !== "setSiteInfo") return;
-    const { address, event: details } = event.params || {};
+    const { address, content, event: details } = event.params || {};
     const name = details?.[0];
     if (shownSource && address === shownSource && ["file_deleted", "site_changed"].includes(name)) {
       clearDialog();
       return;
     }
     if (state && address && state.user.address !== address) return;
-    if (!["community_index", "site_changed", "cert_changed", "file_deleted"].includes(name)) return;
-    // A local signature can trigger site_changed before publication returns.
-    // Let the write refresh the directory after both operations finish.
-    if ((name === "community_index" && (composing || writing)) || (name === "site_changed" && writing)) {
+    // Peers send "updated" on every sync check. Another owner tab can send
+    // a plain siteInfo update. Re-read the verified index only on a change.
+    const policy = content?.settings?.communityIndex;
+    const votingChanged = (name === "updated" || !name) && state && address === state.user.address &&
+      policy && (policy.moderation ?? true) !== state.moderation;
+    const indexChanged = name === "community_index" || votingChanged;
+    if (!indexChanged && !["site_changed", "cert_changed", "file_deleted"].includes(name)) return;
+    // Preserve drafts and let a write finish publishing before it refreshes.
+    if ((indexChanged && (composing || writing)) || (name === "site_changed" && writing)) {
       pendingUpdate = true;
       for (const id of ["results", "pages", "total", "publisher"]) el(id).replaceChildren();
       return;

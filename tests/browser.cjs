@@ -126,10 +126,11 @@ async function run(page) {
   const search = frame.getByRole("searchbox", {name: "Search files"});
   const card = text => frame.locator("#results article").filter({hasText: text});
   const button = (name, within = frame) => within.getByRole("button", {name, exact: true});
-  const sync = () => page.evaluate(address => {
-    const update = {cmd:"setSiteInfo", params:{address, event:["community_index"]}};
+  const sync = (event = ["community_index"], policy) => page.evaluate(({address, event, policy}) => {
+    const content = policy ? {settings:{communityIndex:policy}} : undefined;
+    const update = {cmd:"setSiteInfo", params:{address, event, content}};
     document.querySelector("iframe").contentWindow.postMessage(update, new URL(document.querySelector("iframe").src).origin);
-  }, directory);
+  }, {address:directory, event, policy});
   const reviewed = card("File under review");
   const guide = card("Community guide");
   const mine = card("Reading list");
@@ -226,6 +227,22 @@ async function run(page) {
   assert.equal(await reviewed.count(), 0);
   assert.equal(node.requests("communityIndexVote").length, 1);
   await fits(frame.locator("html"));
+
+  // Peer updates carry the signed policy on setSiteInfo. Ordinary sync
+  // completions leave open dialogs alone. A real change cancels a stale vote.
+  const policy = node.site.content.settings.communityIndex;
+  await button("Vote", guide).click();
+  await sync(["updated", true], policy);
+  await dialog.locator("select").selectOption("keep");
+  node.state.moderation = false;
+  await sync(["updated", true], {...policy, moderation:false});
+  await frame.getByText("Community voting off", {exact:true}).waitFor();
+  assert.equal(await dialog.count(), 0);
+  assert.equal(await button("Vote", guide).count(), 0);
+  assert.equal(node.requests("communityIndexVote").length, 1);
+  delete node.state.moderation;
+  await sync(["updated", true], policy);
+  await button("Vote", guide).waitFor();
 
   // Signing the policy uses the clone owner's local key, independently of xID selection.
   delete node.site.cert_user_id;
