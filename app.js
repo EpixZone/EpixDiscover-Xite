@@ -145,14 +145,16 @@
       draw(1);
     }, "plain");
     box.append(group("source", "Listed by", publisher));
-    const tally = state.counts.get(row.key);
-    const parent = state.counts.get(row.parent);
-    if (parent?.remove >= 2) box.append(node("small", "Source reported by " + parent.remove + " xIDs", "flag"));
     const actions = group("buttons", button("Details", () => details(row)));
-    if (!tally?.own) actions.append(button("Vote", () => vote(row, "file"), "vote"));
-    const hint = node("small", tally?.own ? "Voted · " + Discover.reasons[tally.own] : votes(tally));
-    if (tally?.remove >= 2) hint.className = "flag";
-    actions.append(hint);
+    if (state.moderation) {
+      const tally = state.counts.get(row.key);
+      const parent = state.counts.get(row.parent);
+      if (parent?.remove >= 2) box.append(node("small", "Source reported by " + parent.remove + " xIDs", "flag"));
+      if (!tally?.own) actions.append(button("Vote", () => vote(row, "file"), "vote"));
+      const hint = node("small", tally?.own ? "Voted · " + Discover.reasons[tally.own] : votes(tally));
+      if (tally?.remove >= 2) hint.className = "flag";
+      actions.append(hint);
+    }
     box.append(actions);
     return box;
   }
@@ -204,18 +206,22 @@
 
   function details(row) {
     const user = state.user;
-    const file = state.counts.get(row.key);
-    const parent = state.counts.get(row.parent);
+    const tallies = [];
     const buttons = group("actions");
     if (row.xid === user.name) {
       buttons.append(button("Edit listing", () => publish(row)), button("Withdraw", () => withdraw(row)));
     }
-    if (!file?.own) buttons.append(button("Vote on file", () => vote(row, "file")));
-    if (!parent?.own) buttons.append(button("Vote on source", () => vote(row, "source")));
-    const note = "Opening checks the signed file details. EpixNet may ask for read access to this Lockr.";
+    const note = node("p", "Opening checks the signed file details. EpixNet may ask for read access to this Lockr.", "note");
+    if (state.moderation) {
+      const file = state.counts.get(row.key);
+      const parent = state.counts.get(row.parent);
+      tallies.push(node("p", "File · " + votes(file)), node("p", "Source · " + votes(parent)));
+      if (!file?.own) buttons.append(button("Vote on file", () => vote(row, "file")));
+      if (!parent?.own) buttons.append(button("Vote on source", () => vote(row, "source")));
+      if (file?.remove >= 2 || parent?.remove >= 2) note.classList.add("warning");
+    }
     show("Listing details", card(row), node("p", "Listed by " + row.xid + ". A listing does not prove authorship."),
-      source(row), node("p", "File · " + votes(file)), node("p", "Source · " + votes(parent)), buttons,
-      node("p", note, "note" + (file?.remove >= 2 || parent?.remove >= 2 ? " warning" : "")),
+      source(row), ...tallies, buttons, note,
       button("Check and open", () => openFile(user, row), "primary"));
     shownSource = row.address;
   }
@@ -319,18 +325,35 @@
     composing = true;
   }
 
+  function manageVoting() {
+    const snapshot = state;
+    if (!snapshot?.canSetModeration) return;
+    const enabled = !snapshot.moderation;
+    const direction = enabled ? "on" : "off";
+    const effect = enabled ? "Linked xIDs can vote on files and source Lockrs again." :
+      "People won’t be able to vote on files or source Lockrs. Vote counts will be hidden.";
+    show("Turn community voting " + direction + "?", node("code", snapshot.user.address),
+      node("p", effect + " Previous removals stay blocked. People can still publish and withdraw listings."),
+      node("p", "EpixNet will sign and publish this change for this directory using the owner key on this node.", "note"),
+      button("Turn voting " + direction, () => save(signal => directory.setModeration(snapshot, enabled, signal),
+        "Community voting is " + direction + ". Peers will see the change when they sync."), "primary"));
+  }
+
   function about() {
+    const rules = state.moderation ?
+      "Each linked xID gets one vote per file and a separate vote per source. At least 10 xIDs must vote for removal and they must account for 75% of all votes." :
+      "Community voting is off. People can still publish and withdraw listings. Previous removals stay blocked.";
     show("About this directory", node("code", state.user.address),
-      node("p", "Each directory has its own public listings and votes. Search uses metadata stored by your EpixNet node. File contents stay in the source Lockr."),
-      node("p", "Each linked xID gets one vote per file and a separate vote per source. At least 10 xIDs must vote for removal and they must account for 75% of all votes."),
-      node("p", "Removal hides results here. Direct links, other directories and existing copies are unaffected. Peers may see different votes until they sync."),
+      node("p", "Each directory has its own public listings. Search uses metadata stored by your EpixNet node. File contents stay in the source Lockr."),
+      node("p", rules),
+      node("p", "Removal hides results here. Direct links, other directories and existing copies are unaffected. Peers may see different results until they sync."),
       button("Clone this directory", clone, "primary"));
   }
 
   function clone() {
     const address = state.user.address;
     show("Create your own directory", node("p", "EpixNet will create a separate Xite with its own address and signing key on this node."),
-      node("p", "Your directory starts empty and uses the same voting rules. Listings and votes stay in their original directory.", "note"),
+      node("p", "Your directory starts with voting on and keeps existing policy blocks. Listings and votes stay in their original directory.", "note"),
       button("Create directory", () => task("Waiting for EpixNet to create your directory…", async signal => {
         const result = await call("siteClone", { address, redirect: false });
         const next = result?.address;
@@ -364,6 +387,7 @@
     pendingUpdate = false;
     for (const id of ["publish", "account", "about", "clone"]) el(id).disabled = true;
     for (const id of ["results", "pages", "total"]) el(id).replaceChildren();
+    el("voting").hidden = el("moderation").hidden = true;
     el("scope").textContent = "";
     el("account").textContent = "Select xID";
     el("account").classList.remove("linked");
@@ -387,6 +411,10 @@
       const title = state.user.label === "Epix Discover" ? "Directory" : state.user.label;
       el("scope").textContent = title + " · …" + state.user.address.slice(-10);
       el("scope").title = state.user.address;
+      el("voting").textContent = state.moderation ? "Community voting on" : "Community voting off";
+      el("voting").classList.toggle("off", !state.moderation);
+      el("voting").hidden = false;
+      el("moderation").hidden = !state.canSetModeration;
       el("account").textContent = state.user.name || "Select xID";
       el("account").classList.toggle("linked", !!state.user.name);
       for (const id of ["publish", "account", "about", "clone"]) el(id).disabled = false;
@@ -409,9 +437,9 @@
     }
     if (state && address && state.user.address !== address) return;
     if (!["community_index", "site_changed", "cert_changed", "file_deleted"].includes(name)) return;
-    // Keep local input while unrelated votes arrive. Remove all search
-    // results immediately. The final write reads the current index again.
-    if (name === "community_index" && (composing || writing)) {
+    // A local signature can trigger site_changed before publication returns.
+    // Let the write refresh the directory after both operations finish.
+    if ((name === "community_index" && (composing || writing)) || (name === "site_changed" && writing)) {
       pendingUpdate = true;
       for (const id of ["results", "pages", "total", "publisher"]) el(id).replaceChildren();
       return;
@@ -426,6 +454,7 @@
   el("account").onclick = choose;
   el("query").oninput = el("publisher").onchange = () => draw(1);
   el("about").onclick = about;
+  el("moderation").onclick = manageVoting;
   el("refresh").onclick = () => refresh();
   function dismiss() {
     if (pendingUpdate || writing) return refresh();

@@ -55,6 +55,16 @@ async fn list(state: &State, index: &str) -> Value {
     view
 }
 
+async fn voting(state: &State, index: &str, enabled: bool) -> Result<Value, String> {
+    command(
+        state,
+        index,
+        "communityIndexSetModeration",
+        json!({"enabled":enabled,"expected":!enabled}),
+    )
+    .await
+}
+
 async fn check_blank(state: &State, index: &str) {
     let storage = XiteStorage::new(state.xite_dir(index).unwrap());
     let mut xite = Xite::new(Address::parse(index).unwrap(), storage.clone());
@@ -87,6 +97,8 @@ async fn check_blank(state: &State, index: &str) {
         );
     }
     let view = list(state, index).await;
+    assert_eq!(view["moderation"], true);
+    assert_eq!(view["canSetModeration"], state.xite_owned(index).await);
     assert_eq!(view["entries"], json!([]));
     assert_eq!(view["counts"], json!({}));
     let snapshot = state.community_export(index).await.unwrap();
@@ -145,6 +157,7 @@ async fn main() {
     assert!(state.xite_privatekey(source).await.is_none());
     check_blank(&state, source).await;
 
+    assert!(voting(&state, source, false).await.is_err());
     let first = clone_xite(&state, source).await;
     check_blank(&state, &first).await;
     let author = state.test_support_link_identity("discoverauthor").await;
@@ -154,6 +167,14 @@ async fn main() {
     let key = original["entries"][0]["key"].as_str().unwrap();
     vote(&state, &first, source, 0).await;
     assert_eq!(list(&state, &first).await["counts"][key]["total"], 1);
+
+    voting(&state, &first, false).await.unwrap();
+    assert_eq!(list(&state, &first).await["moderation"], false);
+    let ballot = json!({"address":source,"itemId":ITEM,"reason":"keep"});
+    assert!(command(&state, &first, "communityIndexVote", ballot)
+        .await
+        .unwrap_err()
+        .contains("voting is off"));
 
     // Clone a populated directory. Neither its submissions nor its votes
     // should be present, even though its signed application files are copied.
@@ -178,6 +199,8 @@ async fn main() {
     assert_eq!(list(&state, &second).await, independent);
     publish(&state, &first, &record).await;
 
+    voting(&state, &first, true).await.unwrap();
+    assert_eq!(list(&state, &first).await["counts"][key]["total"], 1);
     for voter in 1..16 {
         vote(&state, &first, source, voter).await;
         let view = list(&state, &first).await;

@@ -47,6 +47,14 @@ function fixture() {
       case "wrapperGetState": return {};
       case "siteInfo": return site;
       case "communityIndexList": return state;
+      case "communityIndexSetModeration":
+        assert.equal(state.canSetModeration, true);
+        assert.deepEqual(params, { enabled: !state.moderation, expected: state.moderation });
+        state.moderation = params.enabled;
+        return "ok";
+      case "sitePublish":
+        assert.deepEqual(params, { inner_path: "content.json", sign: false });
+        return state.moderation ? "ok" : { error: "Publication unavailable" };
       case "corsPermission":
         assert.deepEqual(params, [address]);
         return "ok";
@@ -72,7 +80,7 @@ function fixture() {
       default: assert.fail("Unexpected wrapper command " + cmd);
     }
   }
-  return { call, calls, state, requests: command => calls.filter(([name]) => name === command).map(([,p]) => p) };
+  return { call, calls, site, state, requests: command => calls.filter(([name]) => name === command).map(([,p]) => p) };
 }
 
 // Send replies through the real EpixFrame nonce and parent-origin checks.
@@ -88,7 +96,9 @@ async function mount(page, node, failures) {
     'port.postMessage({type:"result",links:["epix://' + address + '/?file=' + own + '"]})};' +
     'port.postMessage({type:"ready"});return}' +
     'if(cmd==="wrapperReplaceState")return;' +
-    'const result=await window.reply(cmd,params);e.source.postMessage({cmd:"response",to:id,result},e.origin)' +
+    'const result=await window.reply(cmd,params);' +
+    'if(cmd==="communityIndexSetModeration")e.source.postMessage({cmd:"setSiteInfo",params:{event:["site_changed"]}},e.origin);' +
+    'e.source.postMessage({cmd:"response",to:id,result},e.origin)' +
     '})</script><iframe src="' + origin + '/index.html?wrapper_nonce=fixtureNonce"></iframe>';
   await page.exposeFunction("reply", (cmd, params) => {
     try { return node.call(cmd, params); }
@@ -132,6 +142,8 @@ async function run(page) {
   };
 
   await reviewed.waitFor();
+  await frame.getByText("Community voting on", {exact:true}).waitFor();
+  assert.equal(await button("Manage voting").count(), 0);
   await fits(frame.locator("html"));
   await capture("browse");
   await search.fill("guide");
@@ -214,6 +226,32 @@ async function run(page) {
   assert.equal(await reviewed.count(), 0);
   assert.equal(node.requests("communityIndexVote").length, 1);
   await fits(frame.locator("html"));
+
+  // Signing the policy uses the clone owner's local key, independently of xID selection.
+  delete node.site.cert_user_id;
+  Object.assign(node.state, { canSetModeration:true, moderation:true });
+  await sync();
+  await button("Manage voting").click();
+  await button("Turn voting off", dialog).click();
+  await frame.getByText("Community voting off", {exact:true}).waitFor();
+  await frame.locator("#notice.error").filter({hasText:"saved locally"}).waitFor();
+  await fits(frame.locator("html"));
+  await capture("voting-off");
+  assert.equal(await reviewed.count(), 0);
+  assert.equal(await frame.locator("#results").getByRole("button", {name:/Vote/}).count(), 0);
+  assert.doesNotMatch(await guide.innerText(), /votes|to remove|Voted|reported/i);
+  await button("Details", guide).click();
+  assert.doesNotMatch(await dialog.innerText(), /vote|to remove|reported/i);
+  await button("Check and open", dialog).waitFor();
+  await close();
+
+  await button("Manage voting").click();
+  await button("Turn voting on", dialog).click();
+  await frame.getByText("Community voting on", {exact:true}).waitFor();
+  await button("Vote", guide).waitFor();
+  assert.equal(await reviewed.count(), 0);
+  assert.equal(node.requests("communityIndexSetModeration").length, 2);
+  assert.equal(node.requests("sitePublish").length, 2);
 
   await button("Clone directory").click();
   await button("Create directory", dialog).click();

@@ -72,6 +72,8 @@ const Discover = (() => {
   function project(result, user) {
     check(result?.version === 1 && result.itemVotes === true && result.itemListings === true &&
       result.minimum === 10 && result.percent === 75 && Array.isArray(result.entries) && result.entries.length <= 8192);
+    const { moderation = true, canSetModeration = false } = result;
+    check(typeof moderation === "boolean" && typeof canSetModeration === "boolean");
     const counts = ballots(result.counts);
     const rows = [];
     const sources = new Map();
@@ -86,7 +88,7 @@ const Discover = (() => {
       rows.push(Object.freeze({ ...entry.value, key, address, itemId, xid, clock, parent, kind: kind(entry.value.type) }));
     }
     rows.sort((a, b) => b.clock - a.clock || a.key.localeCompare(b.key) || a.xid.localeCompare(b.xid));
-    return { rows, counts, user };
+    return { rows, counts, user, moderation, canSetModeration };
   }
 
   // One result per file. Apply the publisher filter first so a second
@@ -203,9 +205,31 @@ const Discover = (() => {
       return this.#write(user, "communityIndexPut", { address: row.address, itemId: row.itemId, slot: "listing", value: null }, signal);
     }
 
+    async setModeration(snapshot, enabled, signal) {
+      const expected = snapshot.moderation;
+      check(snapshot.canSetModeration && typeof enabled === "boolean" && enabled !== expected,
+        "Only the directory owner can change community voting.");
+      const current = await this.read(signal);
+      check(current.user.address === snapshot.user.address && current.canSetModeration && current.moderation === expected,
+        "The directory or voting setting changed. Review the current setting and try again.");
+      signal?.throwIfAborted();
+      const result = await this.call("communityIndexSetModeration", { enabled, expected });
+      check(result === "ok", "EpixNet could not confirm the voting change. Check the current setting before retrying.");
+
+      // The node has already signed the root. Publish even if the dialog closed.
+      let published;
+      try {
+        published = await this.call("sitePublish", { inner_path: "content.json", sign: false });
+      } catch {
+        published = false;
+      }
+      check(published === "ok", "Voting setting saved locally. EpixNet could not confirm publication. Publish this Xite again to share the change.");
+    }
+
     async vote(user, row, scope, reason, signal) {
       check(["file", "source"].includes(scope) && Object.hasOwn(reasons, reason), "Choose a vote.");
       const state = await this.#current(user, signal, row);
+      check(state.moderation, "Community voting is off in this directory.");
       const key = scope === "file" ? row.key : row.parent;
       check(!state.counts.get(key)?.own, "This xID already voted.");
       const params = { address: row.address, reason };

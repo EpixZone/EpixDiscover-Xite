@@ -29,6 +29,10 @@ header { background: var(--paper); border-bottom: 1px solid var(--line) }
 #account::before { content: ""; width: 9px; height: 9px; background: #8292ab; border-radius: 50%; flex: none }
 #account.linked::before { background: #158264 }
 .intro { margin: 44px 0 24px; align-items: end }
+.directory { display: grid; justify-items: end; gap: 4px }
+.directory .plain { padding-inline: 0 }
+#voting { color: #126950; font-weight: 620 }
+#voting.off { color: var(--warn) }
 h1 { font-size: clamp(1.85rem, 4vw, 2.55rem); letter-spacing: -.045em; line-height: 1.16; margin-bottom: 9px }
 h2 { font-size: 1.35rem; letter-spacing: -.035em; line-height: 1.25 }
 p, small, #total, #notice, #message, .source, .epix-attachments { color: var(--muted) }
@@ -96,7 +100,7 @@ dialog::backdrop { background: #0d1f40a1 }
   .tools button { font-size: .8rem; padding: 10px 8px }
   #publish { margin-left: auto }
   .intro { align-items: start; flex-direction: column; margin: 29px 0 16px; gap: 5px }
-  #about { padding-left: 0 }
+  .directory { justify-items: start }
   .filters { flex-wrap: wrap }
   .search { flex: 1 1 100% }
   #publisher { flex: 1; max-width: none }

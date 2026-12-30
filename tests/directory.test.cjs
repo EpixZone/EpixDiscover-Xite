@@ -193,3 +193,76 @@ test("cancelling a lookup stops the final action after the source responds", asy
   await assert.rejects(directory.publish(draft, "A", "B", controller.signal), /abort/i);
   assert.deepEqual(writes, []);
 });
+
+test("voting defaults on but control requires explicit owner capability", async () => {
+  const { directory, result, writes, user } = fixture();
+  const view = await directory.read();
+  assert.equal(view.moderation, true);
+  assert.equal(view.canSetModeration, false);
+  await assert.rejects(directory.setModeration(view, false), /owner/);
+  for (const patch of [{ moderation: 0 }, { moderation: null }, { canSetModeration: "true" }]) {
+    assert.throws(() => project({ ...result, ...patch }, user));
+  }
+  assert.deepEqual(writes, []);
+});
+
+test("the directory owner can sign either voting change without an xID and publish the signed root", async () => {
+  for (const enabled of [true, false]) {
+    const { site, result, directory, writes } = fixture();
+    delete site.cert_user_id;
+    Object.assign(result, { canSetModeration: true, moderation: !enabled });
+    const view = await directory.read();
+    assert.equal(view.user.name, null);
+    await directory.setModeration(view, enabled);
+    assert.deepEqual(writes, [
+      ["communityIndexSetModeration", { enabled, expected: !enabled }],
+      ["sitePublish", { inner_path: "content.json", sign: false }]
+    ]);
+  }
+});
+
+test("a stale owner prompt cannot change the policy, and a rejected signature never publishes", async () => {
+  for (const change of [
+    f => { f.site.address = f.site.content.address = signer; },
+    f => { f.result.canSetModeration = false; },
+    f => { f.result.moderation = false; }
+  ]) {
+    const f = fixture();
+    f.result.canSetModeration = true;
+    const view = await f.directory.read();
+    change(f);
+    await assert.rejects(f.directory.setModeration(view, false), /changed/);
+    assert.deepEqual(f.writes, []);
+  }
+  const { result, directory, behavior, writes } = fixture();
+  result.canSetModeration = true;
+  behavior.status = { error: "stale" };
+  await assert.rejects(directory.setModeration(await directory.read(), false), /could not confirm/);
+  assert.deepEqual(writes, [["communityIndexSetModeration", { enabled: false, expected: true }]]);
+});
+
+test("after a signature, failed publication is reported separately", async () => {
+  const { directory, result } = fixture();
+  result.canSetModeration = true;
+  const call = directory.call;
+  for (const publish of [() => null, () => Promise.reject(new Error("offline"))]) {
+    directory.call = (cmd, params) => cmd === "sitePublish" ? publish() : call(cmd, params);
+    await assert.rejects(directory.setModeration(await directory.read(), false), /saved locally/);
+  }
+});
+
+test("disabling voting blocks stale ballots while keeping removals, verification, submissions and withdrawals", async () => {
+  const { directory, result, writes, user, row } = fixture();
+  result.moderation = false;
+  for (const scope of ["source", "file"]) {
+    await assert.rejects(directory.vote(user, row, scope, "keep"), /voting is off/);
+  }
+  assert.equal(await directory.verify(user, row), href);
+  const draft = await directory.prepare(user, href);
+  await directory.publish(draft, "Seasons", "Field notes");
+  await directory.withdraw(user, row);
+  assert.deepEqual(writes.map(([cmd]) => cmd), ["communityIndexPut", "communityIndexPut"]);
+  result.counts[key] = decision;
+  assert.equal((await directory.read()).rows.length, 0);
+  await assert.rejects(directory.prepare(user, href), /removed/);
+});

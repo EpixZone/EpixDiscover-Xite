@@ -21,7 +21,8 @@ different from the creator.
 
 Search reads the local community index with 12 results per page. It
 doesn't grant access to a source, fetch thumbnails or download file contents.
-**Details** shows the source, publisher and vote counts.
+**Details** shows the source and publisher. When community voting is on,
+it also shows vote counts for the file and its source.
 
 1. Choose **Check and open** to compare the listing against the signed Lockr
    metadata. EpixNet may ask for read access to this Lockr. A first visit
@@ -57,7 +58,9 @@ upload. The other directory has independent votes and withdrawals.
 
 ## Community moderation
 
-Use **Vote** on a file or **Vote on source** under **Details**. Choose
+Community voting starts on. Check the current setting beside **About
+this directory**. When voting is on, use **Vote** on a file or **Vote on
+source** under **Details**. Choose
 **Keep listed** or report malware, abuse or a scam. Each verified xID
 gets one final vote per file and one per source in each directory. Votes
 and voting identities are public.
@@ -84,10 +87,28 @@ withdrawals also consume space. Large Lockrs can list just selected files.
 ## Start your own directory
 
 Choose **Clone directory**, then **Create directory**. Confirm the EpixNet
-prompt and open the new address. A clone starts with the application and
-moderation policy. Its index is empty even if the source already has
-listings or votes. Back up your private node profile to keep control of
+prompt and open the new address. A new clone starts with voting on even
+if the source has paused it. It inherits thresholds and policy blocks.
+The clone starts without listings or votes. Back up your private node profile to keep control of
 the Xite. Share the public address and keep the Xite serving.
+
+### Manage voting
+
+On the node that holds the directory owner key, choose **Manage voting**.
+Review the directory address and confirm **Turn voting off** or **Turn
+voting on**. You do not need to select an xID. While voting is off,
+Discover hides vote counts and controls for files and sources. Existing
+removals stay blocked. Publishing, verifying and withdrawing listings
+continue to work.
+
+EpixNet signs the setting and publishes the updated directory. If
+Discover reports that the setting was saved locally, publish the Xite
+again when connected. Other peers see the change when they sync.
+
+The control requires an EpixNet node that reports `canSetModeration`
+through `communityIndexList` and supports `communityIndexSetModeration`.
+The signed policy uses `settings.communityIndex.moderation: false` to
+disable voting. Omitting the field enables voting by default.
 
 ### Build a signed ZIP
 
