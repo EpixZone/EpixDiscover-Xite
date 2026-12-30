@@ -17,7 +17,7 @@ MANIFEST = "content.json"
 ASSETS = (
     "index.html", "favicon.svg", "style.css", "app.js", "directory.js", "source.js",
     "vendor/RemovalRegistry.js", "vendor/sha512.js",
-    "vendor/epixframe.min.js", "vendor/epix-files.js",
+    "vendor/epixframe.min.js", "vendor/epix-files.js", "vendor/epix-files.css", "lockr-worker.js",
     "vendor/RemovalRegistry-LICENSE.txt", "vendor/noble-hashes-LICENSE.txt",
     "vendor/epixframe-LICENSE.txt",
 )

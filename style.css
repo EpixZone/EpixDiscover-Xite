@@ -70,7 +70,10 @@ article h3, article p { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box
 .source button { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; display: block; font-size: inherit; padding: 3px }
 .buttons { padding-top: 13px; border-top: 1px solid var(--line) }
 .buttons button { padding: 8px 10px }
-.buttons .vote { color: var(--blue); background: var(--wash); border-color: transparent }
+.file-view { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px }
+.file-view .preview:empty, #body .actions:empty { display: none }
+.file-view .lockr-card { margin: 0; --epix-link: var(--blue); --epix-border: var(--line) }
+dialog:has(.lockr-card) { max-width: min(740px, calc(100% - 24px)) }
 .flag { color: var(--warn); font-size: .84rem; font-weight: 650 }
 .empty { grid-column: 1 / -1; text-align: center; padding: 54px 22px }
 .empty img { margin: 0 auto 16px; display: block; width: 56px; height: 56px }

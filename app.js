@@ -3,8 +3,16 @@
 (() => {
   const el = id => document.getElementById(id);
   const frame = window.epixFrame;
-  const files = EpixFiles.create({ frame });
   const manager = "epix18ketw9pqv0lyu9qfclfqf3qmsvge8d9655a8lkhzqxckc0hjvd2qfnkx2a";
+  // Only the installed Lockr viewer can supply code. Listings supply data.
+  const files = EpixFiles.create({ frame, pdfViewer: {
+    address: manager,
+    pins: {
+      "pdf-viewer.js": "ca8406b1f03e211ecbb383b9c285a9b5870a843df9114d53092633344f7bdfbc",
+      "vendor/pdf.js": "52d62fc5ae5700e65484b4d2aa43284617c8cfce4ff98aaa32362d2c054087e2",
+      "vendor/pdf-worker.js": "28d71bd468b34dcba0c000b11bff61406697ad12148634090111a117faab9549"
+    }
+  } });
   const call = (cmd, params = {}) => frame.cmd(cmd, params);
   const directory = new Discover.Directory(call, DiscoverSource);
   const dialog = el("dialog");
@@ -150,7 +158,6 @@
       const tally = state.counts.get(row.key);
       const parent = state.counts.get(row.parent);
       if (parent?.remove >= 2) box.append(node("small", "Source reported by " + parent.remove + " xIDs", "flag"));
-      if (!tally?.own) actions.append(button("Vote", () => vote(row, "file"), "vote"));
       const hint = node("small", tally?.own ? "Voted · " + Discover.reasons[tally.own] : votes(tally));
       if (tally?.remove >= 2) hint.className = "flag";
       actions.append(hint);
@@ -220,22 +227,32 @@
       if (!parent?.own) buttons.append(button("Vote on source", () => vote(row, "source")));
       if (file?.remove >= 2 || parent?.remove >= 2) note.classList.add("warning");
     }
-    show("Listing details", card(row), node("p", "Listed by " + row.xid + ". A listing does not prove authorship."),
-      source(row), ...tallies, buttons, note,
-      button("Check and open", () => openFile(user, row), "primary"));
+    const viewer = group("file-view", note,
+      button("Check and open", () => openFile(user, row, viewer), "primary"));
+    show("File details", card(row), viewer, buttons, ...tallies,
+      node("p", "Listed by " + row.xid + ". A listing does not prove authorship."), source(row));
     shownSource = row.address;
   }
 
-  function openFile(user, row) {
+  function openFile(user, row, viewer) {
     return task("Checking the public file…", async signal => {
       const href = await directory.verify(user, row, signal);
       signal.throwIfAborted();
       const url = frame.localUrl(href);
       if (!url) throw new Error("Cannot determine your local EpixNet address.");
       const open = Object.assign(node("a", "Open in Lockr", "button primary"), { href: url, target: "_blank", rel: "noopener noreferrer" });
-      show("File verified", card(row), node("p", "The signed file matches this listing. Only open files from sources you trust."),
-        node("small", "Share this link on any EpixNet node"), node("code", href), open);
-      shownSource = row.address;
+      // Only mount the verified reference. Titles and descriptions are untrusted
+      // and must never create additional previews or request source grants.
+      const preview = group("preview");
+      if (Discover.kind(row.type) !== "file" && files.accepts(href)) {
+        const link = Object.assign(node("a", row.name), { href, title: row.name });
+        preview.append(link);
+        files.mount(preview, { manualPictures: true });
+        detach = () => files.closeIn(preview);
+      }
+      viewer.replaceChildren(node("small", "File verified. Only open files from sources you trust."),
+        preview, open, node("small", "Share this link on any EpixNet node"), node("code", href));
+      message("");
     });
   }
 

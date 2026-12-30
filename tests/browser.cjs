@@ -17,12 +17,14 @@ const wrapper = "http://127.0.0.1:39471";
 const origin = "http://" + directory + ".localhost:39471";
 const target = "a".repeat(32), sibling = "b".repeat(32), own = "c".repeat(32);
 const digest = text => createHash("sha512").update(text).digest("hex").slice(0, 64);
-const source = { id: own, name: "Notes.pdf", size: 731, type: "application/pdf" };
+const imageBytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
+const source = { id: own, name: "Notes.png", size: imageBytes.length, type: "image/png" };
+const chunk = "data/objects/" + own + "/0.bin";
 const path = "data/catalog.json";
 const catalog = JSON.stringify({ version: 1, files: [source] });
 const root = JSON.stringify({ address, merged_type: "EpixLockr",
   files: { [path]: { size: Buffer.byteLength(catalog), sha512: digest(catalog) } },
-  files_optional: { ["data/objects/" + own + "/0.bin"]: {size: source.size, sha512: digest("chunk")} }
+  files_optional: { [chunk]: {size: source.size, sha512: digest(imageBytes)} }
 });
 
 function listing(itemId, title) {
@@ -58,9 +60,15 @@ function fixture() {
       case "corsPermission":
         assert.deepEqual(params, [address]);
         return "ok";
+      case "dirList":
+        assert.equal(params.inner_path, "cors-" + address + "/data/objects/" + own);
+        return [];
       case "fileNeed":
       case "fileGet":
         if (cmd === "fileGet" && params.inner_path === "cors-" + address + "/content.json") return root;
+        if (params.inner_path === "cors-" + address + "/" + chunk) {
+          return cmd === "fileNeed" ? "ok" : imageBytes.toString("base64");
+        }
         assert.equal(params.inner_path, "cors-" + address + "/" + path);
         return cmd === "fileNeed" ? "ok" : catalog;
       case "communityIndexPut":
@@ -121,6 +129,9 @@ async function mount(page, node, failures) {
 
 async function run(page) {
   const node = fixture(), failures = [];
+  // Exercise the small-file fallback in this intercepted browser. A blocked
+  // service worker cannot claim the simulated wrapper's iframe.
+  await page.addInitScript(() => Object.defineProperty(navigator, "serviceWorker", { value: undefined }));
   const frame = await mount(page, node, failures);
   const dialog = frame.getByRole("dialog");
   const search = frame.getByRole("searchbox", {name: "Search files"});
@@ -135,6 +146,17 @@ async function run(page) {
   const guide = card("Community guide");
   const mine = card("Reading list");
   const close = () => button("Close", dialog).click();
+  const reviewVote = async row => {
+    await button("Details", row).click();
+    await button("Vote on file", dialog).click();
+  };
+  const checkVoteLocation = async row => {
+    assert.equal(await frame.locator("#results").getByRole("button", {name:/vote/i}).count(), 0);
+    await button("Details", row).click();
+    await button("Vote on file", dialog).waitFor();
+    await button("Vote on source", dialog).waitFor();
+    await close();
+  };
   const noReads = () => assert.ok(!node.calls.some(([cmd]) => /^(file|cors)/.test(cmd)));
   const fits = async locator => assert.ok(await locator.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
   const capture = async stage => {
@@ -152,8 +174,7 @@ async function run(page) {
   await guide.waitFor();
   await search.clear();
   await reviewed.waitFor();
-  await button("Details", guide).click();
-  await close();
+  await checkVoteLocation(guide);
   noReads();
 
   await button("Publish a file").click();
@@ -191,12 +212,28 @@ async function run(page) {
 
   await button("Details", mine).click();
   await button("Check and open", dialog).click();
+  await dialog.locator(".lockr-card").waitFor();
+  assert.equal(await button("Vote on file", dialog).count(), 1);
+  await fits(dialog);
+  const reads = () => node.requests("fileGet").filter(request => request.inner_path.endsWith(chunk));
+  assert.equal(reads().length, 0);
+  await dialog.locator(".lockr-toggle").click();
+  const preview = dialog.locator("img.lockr-media[src]");
+  await preview.waitFor().catch(async error => {
+    throw new Error([error.message, ...failures, await dialog.innerText()].join("\n"));
+  });
+  await preview.evaluate(image => image.decode());
+  assert.equal(reads().length, 1);
+  assert.equal(await button("Vote on file", dialog).count(), 1);
+  await fits(dialog);
+  await capture("viewer");
   const open = dialog.getByRole("link", {name:"Open in Lockr"});
   assert.equal(await open.getAttribute("href"), wrapper + "/" + address + "/?file=" + own);
   await sync();
   await dialog.waitFor({state:"hidden"});
   await mine.waitFor();
   assert.equal(await frame.locator("#body a[href]").count(), 0);
+  assert.equal(await frame.locator(".lockr-card").count(), 0);
 
   await button("Details", mine).click();
   await button("Withdraw", dialog).click();
@@ -208,13 +245,13 @@ async function run(page) {
 
   // Replace a listing during review. The stale vote must refresh without
   // writing. Only a new vote on the refreshed card changes the tally.
-  await button("Vote", reviewed).click();
+  await reviewVote(reviewed);
   await dialog.locator("select").selectOption("scam");
   node.state.entries.find(row => row.itemId === target).clock++;
   await button("Submit vote", dialog).click();
   await frame.locator("#notice.error").waitFor();
   assert.deepEqual(node.requests("communityIndexVote"), []);
-  await button("Vote", reviewed).click();
+  await reviewVote(reviewed);
   await dialog.getByText("11 to remove · 4 to keep").waitFor();
   await dialog.locator("select").selectOption("scam");
   await fits(dialog);
@@ -231,7 +268,7 @@ async function run(page) {
   // Peer updates carry the signed policy on setSiteInfo. Ordinary sync
   // completions leave open dialogs alone. A real change cancels a stale vote.
   const policy = node.site.content.settings.communityIndex;
-  await button("Vote", guide).click();
+  await reviewVote(guide);
   await sync(["updated", true], policy);
   await dialog.locator("select").selectOption("keep");
   node.state.moderation = false;
@@ -242,7 +279,7 @@ async function run(page) {
   assert.equal(node.requests("communityIndexVote").length, 1);
   delete node.state.moderation;
   await sync(["updated", true], policy);
-  await button("Vote", guide).waitFor();
+  await checkVoteLocation(guide);
 
   // Signing the policy uses the clone owner's local key, independently of xID selection.
   delete node.site.cert_user_id;
@@ -265,7 +302,7 @@ async function run(page) {
   await button("Manage voting").click();
   await button("Turn voting on", dialog).click();
   await frame.getByText("Community voting on", {exact:true}).waitFor();
-  await button("Vote", guide).waitFor();
+  await checkVoteLocation(guide);
   assert.equal(await reviewed.count(), 0);
   assert.equal(node.requests("communityIndexSetModeration").length, 2);
   assert.equal(node.requests("sitePublish").length, 2);

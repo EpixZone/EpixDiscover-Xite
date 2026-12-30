@@ -29,7 +29,9 @@ it also shows vote counts for the file and its source.
    can fetch the required Xite files and the selected metadata pages.
 2. If the name, media type, size or reviewed digest has changed, ask the
    publisher to review the new version. Discover will withhold the link.
-3. Choose **Open in Lockr** to visit the file in a new tab. Copy the
+3. Choose **Show** to preview supported media in the file dialog. PDF
+   previews use the installed Lockr viewer. Archives offer **Download**.
+   You can also use **Open in Lockr** to visit the file in a new tab. Copy the
    portable `epix://` link to share it. The destination is a live source,
    and can change after verification. Only open files from sources you trust.
 
@@ -59,8 +61,9 @@ upload. The other directory has independent votes and withdrawals.
 ## Community moderation
 
 Community voting starts on. Check the current setting beside **About
-this directory**. When voting is on, use **Vote** on a file or **Vote on
-source** under **Details**. Choose
+this directory**. Open **Details** to review a file. When voting is on,
+the file dialog offers **Vote on file** and **Vote on source**. You can
+report a suspicious listing without opening or downloading the file. Choose
 **Keep listed** or report malware, abuse or a scam. Each verified xID
 gets one final vote per file and one per source in each directory. Votes
 and voting identities are public.
@@ -141,7 +144,8 @@ python3 tests/clone.native.py --epixnet /path/to/EpixNet /path/to/signed-directo
 ```
 
 The public bundle includes local copies of
-[EpixFrame and EpixFiles](https://github.com/EpixZone/epixframe/tree/1890ed036fa3b04fa9c0582b1526357c3c8f5fa7/dist)
+[EpixFrame and EpixFiles](https://github.com/EpixZone/epixframe/tree/1890ed036fa3b04fa9c0582b1526357c3c8f5fa7/dist),
+the [preview styles and worker](https://github.com/EpixZone/epixframe/tree/22be65a4fcefb37e57e5a5a7e9860af3fb3b6d3f/extras)
 and the [EpixSites removal registry](https://github.com/EpixZone/EpixSites-Xite/blob/96b54e44266489154edf0087d8785bdcc560599d/js/utils/RemovalRegistry.js).
 Run `npm run build:hash` to rebuild the digest helper from `src/hash.mjs`
 and the locked version of `@noble/hashes`. Keep the licenses in `vendor/`
