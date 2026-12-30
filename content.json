@@ -1,0 +1,19 @@
+{
+  "title": "Epix Discover",
+  "description": "Discover public files and vote on listings. Clone this Xite to start a separate community directory.",
+  "favicon": "favicon.svg",
+  "cloneable": true,
+  "postmessage_nonce_security": true,
+  "autodownloadoptional_default": false,
+  "settings": {
+    "communityIndex": {
+      "version": 1,
+      "minimum": 10,
+      "percent": 75,
+      "submissions": "xid",
+      "itemListings": true,
+      "blocked": []
+    }
+  },
+  "files": {}
+}

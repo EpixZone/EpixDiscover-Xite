@@ -1,0 +1,431 @@
+"use strict";
+
+(() => {
+  const el = id => document.getElementById(id);
+  const frame = window.epixFrame;
+  const files = EpixFiles.create({ frame });
+  const manager = "epix18ketw9pqv0lyu9qfclfqf3qmsvge8d9655a8lkhzqxckc0hjvd2qfnkx2a";
+  const call = (cmd, params = {}) => frame.cmd(cmd, params);
+  const directory = new Discover.Directory(call, DiscoverSource);
+  const dialog = el("dialog");
+  const kinds = { file: "File", pdf: "PDF", image: "Image", archive: "Archive", video: "Video", audio: "Audio" };
+  const paths = {
+    file: "M14 3H5v18h14V8z M14 3v6h5 M9 13h6 M9 17h4",
+    pdf: "M14 3H5v18h14V8z M14 3v6h5 M8 14h8 M8 17h6",
+    video: "M4 5h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V7q0-2 2-2 M10 9l5 3-5 3z",
+    image: "M3 3h18v18H3z M3 17l6-6 4 4 3-3 5 5 M15 8h.1",
+    audio: "M9 17V6l11-3v12 M9 9l11-3 M9 17a3.5 3 0 1 1-7 0 3.5 3 0 1 1 7 0 M20 15a3.5 3 0 1 1-7 0 3.5 3 0 1 1 7 0",
+    archive: "M3 4h18v5H3z M5 9v11h14V9 M10 13h4"
+  };
+  let state, loading, action, detach, timer, active = "latest", page = 1;
+  let shownSource, writing = false;
+
+  function node(tag, text, className) {
+    const part = document.createElement(tag);
+    if (text) part.textContent = text;
+    if (className) part.className = className;
+    return part;
+  }
+
+  function group(className, ...children) {
+    const box = node("div", "", className);
+    box.append(...children);
+    return box;
+  }
+
+  function button(text, click, className) {
+    const control = node("button", text, className);
+    control.type = "button";
+    control.onclick = click;
+    return control;
+  }
+
+  function field(text, input) {
+    const label = node("label", text);
+    label.append(input);
+    return label;
+  }
+
+  function message(text = "", error = false) {
+    const target = el(dialog.open ? "message" : "notice");
+    target.classList.toggle("error", error);
+    target.textContent = text;
+  }
+
+  function clearDialog() {
+    action?.abort();
+    action = null;
+    shownSource = null;
+    detach?.();
+    detach = null;
+    for (const link of el("body").querySelectorAll("a")) link.removeAttribute("href");
+    el("body").replaceChildren();
+    el("message").textContent = "";
+    dialog.close();
+  }
+
+  function show(heading, ...content) {
+    clearDialog();
+    el("heading").textContent = heading;
+    el("body").append(...content);
+    dialog.showModal();
+  }
+
+  async function task(label, operation) {
+    if (action) return;
+    const current = new AbortController();
+    action = current;
+    message(label);
+    const buttons = el("body").querySelectorAll("button:not(:disabled)");
+    buttons.forEach(btn => { btn.disabled = true; });
+    try {
+      await operation(current.signal);
+    } catch (error) {
+      if (!current.signal.aborted) message(error.message || error.error || "Could not complete this action.", true);
+    } finally {
+      buttons.forEach(btn => { btn.disabled = false; });
+      if (action === current) action = null;
+    }
+  }
+
+  function save(operation, confirmation) {
+    return task("Waiting for EpixNet…", async signal => {
+      writing = true;
+      try {
+        await operation(signal);
+        signal.throwIfAborted();
+        await refresh(confirmation);
+      } catch (error) {
+        if (!signal.aborted) await refresh(error.message || error.error || "Unable to confirm the change.", true);
+      } finally {
+        writing = false;
+      }
+    });
+  }
+
+  function size(bytes) {
+    const power = Math.min(5, Math.floor(Math.log2(bytes) / 10));
+    const unit = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"][power];
+    return Number((bytes / 1024 ** power).toFixed(1)) + " " + unit;
+  }
+
+  function icon(kind) {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("aria-hidden", "true");
+    const path = document.createElementNS(ns, "path");
+    path.setAttribute("d", paths[kind]);
+    svg.append(path);
+    return group("type " + kind, svg);
+  }
+
+  function card(row) {
+    const kind = Discover.kind(row.type);
+    const meta = group("meta", icon(kind), node("span", kinds[kind] + " · " + size(row.size)));
+    if (row.clock) meta.append(node("time", new Date(row.clock).toLocaleDateString()));
+    const box = node("article");
+    box.append(meta, node("h3", row.title));
+    if (row.title !== row.name) box.append(node("small", row.name));
+    if (row.description) box.append(node("p", row.description));
+    return box;
+  }
+
+  function votes(count) {
+    if (!count?.total) return "No votes yet";
+    return count.remove + " to remove · " + (count.total - count.remove) + " to keep";
+  }
+
+  function result(row) {
+    const box = card(row);
+    const publisher = button(row.xid, () => {
+      if (active === "mine") select("latest");
+      el("publisher").value = row.xid;
+      draw(1);
+    }, "plain");
+    box.append(group("source", "Listed by", publisher));
+    const tally = state.counts.get(row.key);
+    const parent = state.counts.get(row.parent);
+    if (parent?.remove >= 2) box.append(node("small", "Source reported by " + parent.remove + " xIDs", "flag"));
+    const actions = group("buttons", button("Details", () => details(row)));
+    if (!tally?.own) actions.append(button("Vote", () => vote(row, "file"), "vote"));
+    const hint = node("small", tally?.own ? "Voted · " + Discover.reasons[tally.own] : votes(tally));
+    if (tally?.remove >= 2) hint.className = "flag";
+    actions.append(hint);
+    box.append(actions);
+    return box;
+  }
+
+  function empty() {
+    const fresh = state.rows.length === 0;
+    const mine = active === "mine" && !state.user.name;
+    const logo = Object.assign(node("img"), { src: "favicon.svg", alt: "" });
+    if (mine) return group("empty", logo, node("h2", "Find your listings"),
+      node("p", "Select the xID you used to publish in this directory."), button("Select xID", choose, "primary"));
+    if (fresh) return group("empty", logo, node("h2", "Start this directory"),
+      node("p", "Choose a public file in Lockr and review its listing. Your other files stay unlisted."),
+      button("Publish the first file", publish, "primary"));
+    return group("empty", logo, node("h2", "No matching files"), node("p", "Try another search or clear your filters."),
+      button("Clear filters", () => { el("query").value = el("publisher").value = ""; select("latest"); }));
+  }
+
+  function draw(next = page) {
+    if (!state) return;
+    const filters = { mine: active === "mine", kind: kinds[active] ? active : "", text: el("query").value,
+      publisher: el("publisher").value, page: next };
+    const results = Discover.search(state, filters);
+    page = results.page;
+    el("total").textContent = results.total.toLocaleString() + (results.total === 1 ? " file" : " files");
+    el("results").replaceChildren(...results.rows.map(result));
+    if (!results.total) el("results").append(empty());
+    el("pages").replaceChildren();
+    if (results.pages <= 1) return;
+    function flip(label, to) {
+      return Object.assign(button(label, () => {
+        draw(to);
+        el("views").scrollIntoView({ block: "start" });
+      }), { disabled: to < 1 || to > results.pages });
+    }
+    el("pages").append(flip("Previous", page - 1), node("small", "Page " + page + " of " + results.pages), flip("Next", page + 1));
+  }
+
+  function select(view) {
+    active = view;
+    for (const option of el("views").children) option.setAttribute("aria-pressed", String(option.dataset.view === view));
+    el("publisher").disabled = active === "mine";
+    if (active === "mine") el("publisher").value = "";
+    draw(1);
+  }
+
+  function source(row) {
+    return group("fields", node("small", "Source Lockr"), node("code", row.address), node("small", "File ID"), node("code", row.itemId));
+  }
+
+  function details(row) {
+    const user = state.user;
+    const file = state.counts.get(row.key);
+    const parent = state.counts.get(row.parent);
+    const buttons = group("actions");
+    if (row.xid === user.name) {
+      buttons.append(button("Edit listing", () => publish(row)), button("Withdraw", () => withdraw(row)));
+    }
+    if (!file?.own) buttons.append(button("Vote on file", () => vote(row, "file")));
+    if (!parent?.own) buttons.append(button("Vote on source", () => vote(row, "source")));
+    const note = "Opening checks the signed file details. EpixNet may ask for read access to this Lockr.";
+    show("Listing details", card(row), node("p", "Listed by " + row.xid + ". A listing does not prove authorship."),
+      source(row), node("p", "File · " + votes(file)), node("p", "Source · " + votes(parent)), buttons,
+      node("p", note, "note" + (file?.remove >= 2 || parent?.remove >= 2 ? " warning" : "")),
+      button("Check and open", () => openFile(user, row), "primary"));
+    shownSource = row.address;
+  }
+
+  function openFile(user, row) {
+    return task("Checking the public file…", async signal => {
+      const href = await directory.verify(user, row, signal);
+      signal.throwIfAborted();
+      const url = frame.localUrl(href);
+      if (!url) throw new Error("Cannot determine your local EpixNet address.");
+      const open = Object.assign(node("a", "Open in Lockr", "button primary"), { href: url, target: "_blank", rel: "noopener noreferrer" });
+      show("File verified", card(row), node("p", "The signed file matches this listing. Only open files from sources you trust."),
+        node("small", "Share this link on any EpixNet node"), node("code", href), open);
+      shownSource = row.address;
+    });
+  }
+
+  function vote(row, scope) {
+    const user = state.user;
+    if (!user.name) return choose();
+    const item = scope === "file";
+    const select = node("select");
+    select.append(new Option("Choose a vote", ""));
+    for (const [key, text] of Object.entries(Discover.reasons)) {
+      select.append(new Option(key === "keep" ? text : "Remove · " + text, key));
+    }
+    select.required = true;
+    const form = node("form");
+    form.append(field("Vote as " + user.name, select), Object.assign(node("button", "Submit vote", "primary"), { type: "submit" }));
+    form.onsubmit = event => {
+      event.preventDefault();
+      save(signal => directory.vote(user, row, scope, select.value, signal), "Vote signed. EpixNet will sync it with peers.");
+    };
+    const warning = item ? "This vote affects only this file in this directory." :
+      "Removing this source hides every file from this Lockr in this directory.";
+    show(item ? "Vote on file" : "Vote on source", item ? card(row) : node("code", row.address),
+      node("strong", votes(state.counts.get(item ? row.key : row.parent))),
+      node("p", warning, "note" + (item ? "" : " warning")),
+      node("p", "Removal needs at least 10 verified xIDs and 75% of all votes, including votes to keep. Your xID and choice are public. Your vote is final."), form);
+  }
+
+  function withdraw(row) {
+    const user = state.user;
+    show("Withdraw this listing?", card(row),
+      node("p", "This removes your listing here. The original file, other publishers’ listings and other directories stay unchanged."),
+      button("Withdraw listing", () => save(signal => directory.withdraw(user, row, signal), "Listing withdrawn."), "primary"));
+  }
+
+  function publish(row) {
+    if (!state.user.name) return choose();
+    const user = state.user;
+    if (row?.itemId) return checkFile(user, DiscoverSource.link(row.address, row.itemId));
+    const link = Object.assign(node("textarea"), { placeholder: "epix://…/?file=…", rows: 2, maxLength: 2048, spellcheck: false });
+    const next = button("Check file", () => checkFile(user, link.value.trim()), "primary");
+    show("Publish a file", node("p", "Choose one public file from Lockr or paste its link. Only a link and listing details are shared."),
+      field("Lockr file link", link), node("small", "Checking the signed details may request access to the source Lockr. Encrypted files cannot be listed."), next);
+    detach = files.installAttachments(el("body"), "textarea", {
+      address: manager,
+      onBusy: (_, busy) => { next.disabled = busy; },
+      mount: (editor, bar) => editor.parentElement.after(bar)
+    });
+  }
+
+  function checkFile(user, href) {
+    return task("Checking the signed file details…", async signal => {
+      const draft = await directory.prepare(user, href, signal);
+      signal.throwIfAborted();
+      edit(user, draft, draft);
+    });
+  }
+
+  function edit(user, draft, data) {
+    const title = Object.assign(node("input"), { value: data.title, maxLength: 120, required: true });
+    const description = Object.assign(node("textarea"), { value: data.description, maxLength: 600, rows: 4 });
+    const form = node("form");
+    form.append(field("Title", title), field("Description", description),
+      node("small", "Use plain text without links. These details and your xID will be public."),
+      Object.assign(node("button", "Review listing", "primary"), { type: "submit" }));
+    form.onsubmit = event => {
+      event.preventDefault();
+      try {
+        review(user, draft, directory.metadata(draft, title.value, description.value));
+      } catch (error) {
+        message(error.message, true);
+      }
+    };
+    show("Listing details", group("meta", icon(Discover.kind(draft.type)), draft.name, size(draft.size)), form);
+  }
+
+  function review(user, draft, value) {
+    const submit = button("Publish listing", () => {
+      if (writing) return;
+      save(signal => directory.publish(draft, value.title, value.description, signal),
+        "Listing signed by " + user.name + ". EpixNet will sync it with peers.");
+    }, "primary");
+    show("Review listing", card(value), source(draft),
+      node("p", "Publish as " + user.name + " in this directory? This replaces any listing you already made here for this file."),
+      node("code", user.address), group("actions", button("Edit", () => edit(user, draft, value)), submit));
+  }
+
+  function about() {
+    show("About this directory", node("code", state.user.address),
+      node("p", "Each directory has its own public listings and votes. Search uses metadata stored by your EpixNet node. File contents stay in the source Lockr."),
+      node("p", "Each linked xID gets one vote per file and a separate vote per source. At least 10 xIDs must vote for removal and they must account for 75% of all votes."),
+      node("p", "Removal hides results here. Direct links, other directories and existing copies are unaffected. Peers may see different votes until they sync."),
+      button("Clone this directory", clone, "primary"));
+  }
+
+  function clone() {
+    const address = state.user.address;
+    show("Create your own directory", node("p", "EpixNet will create a separate Xite with its own address and signing key on this node."),
+      node("p", "Your directory starts empty and uses the same voting rules. Listings and votes stay in their original directory.", "note"),
+      button("Create directory", () => task("Waiting for EpixNet to create your directory…", async signal => {
+        const result = await call("siteClone", { address, redirect: false });
+        const next = result?.address;
+        if (!next?.startsWith("epix1") || next === address || RemovalRegistry.normalizeAddress(next) !== next) {
+          throw new Error("EpixNet did not confirm a new directory.");
+        }
+        const href = frame.localUrl("epix://" + next + "/");
+        signal.throwIfAborted();
+        if (!href) throw new Error("Cannot determine the local directory URL.");
+        const open = Object.assign(node("a", "Open my directory", "button primary"), { href, target: "_top" });
+        show("Directory created", node("code", next),
+          node("p", "Keep a backup of your private node profile so you can sign future changes. Share only your public address."), open);
+      }), "primary"));
+  }
+
+  async function choose() {
+    clearDialog();
+    try {
+      await call("certXid");
+      await refresh();
+    } catch (error) {
+      message(error.message || error.error || "No xID selected.", true);
+    }
+  }
+
+  function reset() {
+    loading?.abort();
+    clearTimeout(timer);
+    clearDialog();
+    state = null;
+    for (const id of ["publish", "account", "about", "clone"]) el(id).disabled = true;
+    for (const id of ["results", "pages", "total"]) el(id).replaceChildren();
+    el("scope").textContent = "";
+    el("account").textContent = "Select xID";
+    el("account").classList.remove("linked");
+    el("publisher").replaceChildren(new Option("All publishers", ""));
+  }
+
+  async function refresh(status = "", failed = false) {
+    const previous = el("publisher").value;
+    reset();
+    el("refresh").disabled = false;
+    message("Verifying the directory…");
+    const request = new AbortController();
+    loading = request;
+    try {
+      const next = await directory.read(request.signal);
+      if (loading !== request) return;
+      state = next;
+      const publishers = new Set(state.rows.map(row => row.xid));
+      for (const name of [...publishers].sort()) el("publisher").add(new Option(name, name));
+      if (publishers.has(previous)) el("publisher").value = previous;
+      const title = state.user.label === "Epix Discover" ? "Directory" : state.user.label;
+      el("scope").textContent = title + " · …" + state.user.address.slice(-10);
+      el("scope").title = state.user.address;
+      el("account").textContent = state.user.name || "Select xID";
+      el("account").classList.toggle("linked", !!state.user.name);
+      for (const id of ["publish", "account", "about", "clone"]) el(id).disabled = false;
+      draw();
+      message(status, failed);
+    } catch (error) {
+      if (request.signal.aborted) return;
+      reset();
+      message(error.message || error.error || "Could not verify this directory. Refresh to try again.", true);
+    }
+  }
+
+  function changed(cmd, event) {
+    if (cmd !== "setSiteInfo") return;
+    const { address, event: details } = event.params || {};
+    const name = details?.[0];
+    if (shownSource && address === shownSource && ["file_deleted", "site_changed"].includes(name)) {
+      clearDialog();
+      return;
+    }
+    if (state && address && state.user.address !== address) return;
+    if (!["community_index", "site_changed", "cert_changed", "file_deleted"].includes(name)) return;
+    if (writing && name === "community_index") return;
+    reset();
+    message("Updating the directory…");
+    timer = setTimeout(() => refresh(), 250);
+  }
+
+  el("clone").onclick = clone;
+  el("publish").onclick = () => publish();
+  el("account").onclick = choose;
+  el("query").oninput = el("publisher").onchange = () => draw(1);
+  el("about").onclick = about;
+  el("refresh").onclick = () => refresh();
+  el("close").onclick = clearDialog;
+  dialog.oncancel = event => { event.preventDefault(); clearDialog(); };
+  for (const option of el("views").children) option.onclick = () => select(option.dataset.view);
+  frame.on("request", changed);
+  frame.on("openWebsocket", () => refresh());
+  frame.on("closeWebsocket", () => {
+    reset();
+    message("Disconnected. Waiting for EpixNet…", true);
+    el("refresh").disabled = true;
+  });
+  addEventListener("pagehide", reset);
+  if (!frame.isEmbedded) message("Open this directory through EpixNet.", true);
+})();

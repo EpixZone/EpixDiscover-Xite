@@ -1,0 +1,217 @@
+"use strict";
+
+// Run with Playwright and Chromium installed. All origins and node replies
+// are intercepted. No live node, source Xite or linked identity is used.
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const { createHash } = require("node:crypto");
+const { join } = require("node:path");
+const { chromium } = require("playwright");
+const { fileKey } = require("../directory.js");
+
+const directory = "epix18c9p9yndy6yrnjweq98t7yv7629xvauesc08vg9uykh7eye4adzssg3m5n";
+const address = "epix1qgpqyqszqgpqyqszqgpqyqszqgpqyqszkufwp3";
+const signer = "epix1x8g58j92atv2qt8g3akakh6vufu95ps2v9vvfs";
+const wrapper = "http://127.0.0.1:39471";
+const origin = "http://" + directory + ".localhost:39471";
+const target = "a".repeat(32), sibling = "b".repeat(32), own = "c".repeat(32);
+const digest = text => createHash("sha512").update(text).digest("hex").slice(0, 64);
+const source = { id: own, name: "Notes.pdf", size: 731, type: "application/pdf" };
+const path = "data/catalog.json";
+const catalog = JSON.stringify({ version: 1, files: [source] });
+const root = JSON.stringify({ address, merged_type: "EpixLockr",
+  files: { [path]: { size: Buffer.byteLength(catalog), sha512: digest(catalog) } },
+  files_optional: { ["data/objects/" + own + "/0.bin"]: {size: source.size, sha512: digest("chunk")} }
+});
+
+function listing(itemId, title) {
+  return { itemId, address, key: fileKey(address, itemId), xid: "editor.epix", slot: "listing", clock: Date.UTC(2026, 10, 9),
+    value: { version: 1, title, description: "", name: title + ".pdf", size: 1000,
+      type: "application/pdf", revision: digest(title) } };
+}
+
+function fixture() {
+  const site = { address: directory, content: { ...require("../content.json"), address: directory },
+    auth_address: signer, xid_directory: "reader.epix", cert_user_id: "reader@xid.epix" };
+  const counts = { total: 15, remove: 11, removed: false, own: null };
+  const image = listing("d".repeat(32), "Night sky");
+  Object.assign(image.value, {name: "Stars.jpg", type: "image/jpeg", size: 835000});
+  const state = { version: 1, itemVotes: true, itemListings: true, minimum: 10, percent: 75,
+    entries: [listing(target, "File under review"), listing(sibling, "Community guide"), image],
+    counts: { [fileKey(address, target)]: counts } };
+  const calls = [];
+  function call(cmd, params) {
+    calls.push([cmd, params]);
+    switch (cmd) {
+      case "wrapperGetState": return {};
+      case "siteInfo": return site;
+      case "communityIndexList": return state;
+      case "corsPermission":
+        assert.deepEqual(params, [address]);
+        return "ok";
+      case "fileNeed":
+      case "fileGet":
+        if (cmd === "fileGet" && params.inner_path === "cors-" + address + "/content.json") return root;
+        assert.equal(params.inner_path, "cors-" + address + "/" + path);
+        return cmd === "fileNeed" ? "ok" : catalog;
+      case "communityIndexPut":
+        assert.equal(params.itemId, own);
+        assert.equal(params.address, address);
+        state.entries = state.entries.filter(row => row.itemId !== own);
+        if (params.value) state.entries.push({ ...listing(own, ""), value: params.value, xid: site.xid_directory });
+        return "ok";
+      case "communityIndexVote":
+        assert.deepEqual(params, { address, itemId: target, reason: "scam" });
+        Object.assign(counts, {total: 16, remove: 12, removed: true, own: "scam"});
+        return "ok";
+      case "siteClone":
+        assert.equal(params.address, directory);
+        assert.equal(params.redirect, false);
+        return { address: signer };
+      default: assert.fail("Unexpected wrapper command " + cmd);
+    }
+  }
+  return { call, calls, state, requests: command => calls.filter(([name]) => name === command).map(([,p]) => p) };
+}
+
+// Send replies through the real EpixFrame nonce and parent-origin checks.
+async function mount(page, node, failures) {
+  const html = '<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">' +
+    '<style>html,body,iframe{margin:0;border:none;width:100%;height:100%;display:block}</style>' +
+    '<script>addEventListener("message",async e=>{' +
+    'const {cmd,params,id,wrapper_nonce}=e.data;if(e.origin!=="' + origin + '"||wrapper_nonce!=="fixtureNonce")return;' +
+    'if(cmd==="innerReady")return e.source.postMessage({cmd:"wrapperOpenedWebsocket"},e.origin);' +
+    'if(cmd==="wrapperReplaceState")return;' +
+    'const result=await window.reply(cmd,params);e.source.postMessage({cmd:"response",to:id,result},e.origin)' +
+    '})</script><iframe src="' + origin + '/index.html?wrapper_nonce=fixtureNonce"></iframe>';
+  await page.exposeFunction("reply", (cmd, params) => {
+    try { return node.call(cmd, params); }
+    catch (error) { failures.push(error.message); return {error: "Unexpected request"}; }
+  });
+  page.on("pageerror", error => failures.push(error.message));
+  await page.context().route("**/*", route => {
+    const url = new URL(route.request().url());
+    if (url.origin === wrapper && url.pathname === "/") return route.fulfill({contentType: "text/html", body: html});
+    if (url.origin === origin && /^\/(?:vendor\/)?[\w.-]+\.(html|js|css|svg)$/.test(url.pathname)) {
+      return route.fulfill({path: join(__dirname, "..", url.pathname)});
+    }
+    if (url.pathname === "/favicon.ico") return route.fulfill({status: 204});
+    failures.push("Unexpected network request");
+    return route.abort();
+  });
+  await page.goto(wrapper);
+  return page.frameLocator("iframe");
+}
+
+async function run(page) {
+  const node = fixture(), failures = [];
+  const frame = await mount(page, node, failures);
+  const dialog = frame.getByRole("dialog");
+  const search = frame.getByRole("searchbox", {name: "Search files"});
+  const card = text => frame.locator("#results article").filter({hasText: text});
+  const button = (name, within = frame) => within.getByRole("button", {name, exact: true});
+  const reviewed = card("File under review");
+  const guide = card("Community guide");
+  const mine = card("Reading list");
+  const close = () => button("Close", dialog).click();
+  const noReads = () => assert.ok(!node.calls.some(([cmd]) => /^(file|cors)/.test(cmd)));
+  const fits = async locator => assert.ok(await locator.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  const capture = async stage => {
+    const folder = process.env.DISCOVER_SCREENSHOTS;
+    if (folder) await page.screenshot({path:join(folder, "discover-" + page.viewportSize().width + "-" + stage + ".png")});
+  };
+
+  await reviewed.waitFor();
+  await fits(frame.locator("html"));
+  await capture("browse");
+  await search.fill("guide");
+  await reviewed.waitFor({state: "hidden"});
+  await guide.waitFor();
+  await search.clear();
+  await reviewed.waitFor();
+  await button("Details", guide).click();
+  await close();
+  noReads();
+
+  await button("Publish a file").click();
+  const input = dialog.getByLabel("Lockr file link");
+  const href = "http://localhost:42512/" + address + "/?file=" + own;
+  const secret = "v1." + "A".repeat(118);
+  await input.fill(href + "&share=" + secret);
+  const check = button("Check file", dialog);
+  await check.click();
+  await dialog.locator("#message.error").waitFor();
+  noReads();
+  await input.fill(href);
+  await check.click();
+  await dialog.getByLabel("Title", {exact:true}).fill("Reading list");
+  await dialog.getByLabel("Description", {exact:true}).fill("Public notes");
+  await button("Review listing", dialog).click();
+  assert.equal(node.requests("communityIndexPut").length, 0);
+  await fits(dialog);
+  await capture("review");
+  await button("Publish listing", dialog).click();
+  await dialog.waitFor({state:"hidden"});
+  await button("My listings").click();
+  await mine.waitFor();
+  assert.equal(await guide.count(), 0);
+  assert.equal(node.requests("communityIndexPut")[0].value.name, source.name);
+  assert.ok(!JSON.stringify(node.calls).includes(secret));
+
+  await button("Details", mine).click();
+  await button("Check and open", dialog).click();
+  const open = dialog.getByRole("link", {name:"Open in Lockr"});
+  assert.equal(await open.getAttribute("href"), wrapper + "/" + address + "/?file=" + own);
+  await close();
+
+  await button("Details", mine).click();
+  await button("Withdraw", dialog).click();
+  await button("Withdraw listing", dialog).click();
+  await dialog.waitFor({state:"hidden"});
+  await mine.waitFor({state:"hidden"});
+  assert.equal(node.requests("communityIndexPut")[1].value, null);
+  await button("Latest").click();
+
+  // Replace a listing during review. The stale vote must refresh without
+  // writing. Only a new vote on the refreshed card changes the tally.
+  await button("Vote", reviewed).click();
+  await dialog.locator("select").selectOption("scam");
+  node.state.entries.find(row => row.itemId === target).clock++;
+  await button("Submit vote", dialog).click();
+  await frame.locator("#notice.error").waitFor();
+  assert.deepEqual(node.requests("communityIndexVote"), []);
+  await button("Vote", reviewed).click();
+  await dialog.getByText("11 to remove · 4 to keep").waitFor();
+  await dialog.locator("select").selectOption("scam");
+  await fits(dialog);
+  await capture("vote");
+  await button("Submit vote", dialog).click();
+  await dialog.waitFor({state:"hidden"});
+  await reviewed.waitFor({state:"hidden"});
+  await button("Refresh directory").click();
+  await guide.waitFor();
+  assert.equal(await reviewed.count(), 0);
+  assert.equal(node.requests("communityIndexVote").length, 1);
+  await fits(frame.locator("html"));
+
+  await button("Clone directory").click();
+  await button("Create directory", dialog).click();
+  const next = dialog.getByRole("link", {name:"Open my directory"});
+  assert.equal(await next.getAttribute("href"), wrapper + "/" + signer + "/");
+  assert.equal(node.requests("siteClone").length, 1);
+  assert.deepEqual(failures, []);
+}
+
+test("Discover through the EpixNet wrapper", async t => {
+  const browser = await chromium.launch();
+  try {
+    for (const [width, height] of [[1366,900],[390,844]]) {
+      await t.test(width + " × " + height, async () => {
+        const page = await browser.newPage({viewport:{width,height}, isMobile: width < 600, serviceWorkers:"block"});
+        page.setDefaultTimeout(5000);
+        try { await run(page); }
+        finally { await page.close(); }
+      });
+    }
+  } finally { await browser.close(); }
+});

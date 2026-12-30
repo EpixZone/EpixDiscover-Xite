@@ -1,0 +1,269 @@
+"use strict";
+
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const { createHash } = require("node:crypto");
+const { readFileSync } = require("node:fs");
+const { runInNewContext } = require("node:vm");
+const source = require("../source.js");
+
+const legacy = "epix1x8g58j92atv2qt8g3akakh6vufu95ps2v9vvfs";
+const hybrid = "epix18c9p9yndy6yrnjweq98t7yv7629xvauesc08vg9uykh7eye4adzssg3m5n";
+const itemId = "1c".repeat(16);
+const href = "epix://" + hybrid + "/?file=" + itemId;
+const share = "&share=v1." + "A".repeat(118);
+const catalogPath = "data/catalog.json";
+const lookupPath = "data/lookup/1c.json";
+const chunk = 1024 * 1024;
+const limit = 8 * chunk;
+const digest = text => createHash("sha512").update(text).digest("hex").slice(0, 64);
+const tokenFor = (id, type) => id == null ? "0".repeat(32) :
+  createHash("sha256").update(JSON.stringify(["lockr-folder", type, id])).digest("hex").slice(0, 32);
+
+test("plain script and CommonJS clients recognize only canonical Lockr IDs and local wrapper addresses", () => {
+  const globals = { TextEncoder, RemovalRegistry: require("../vendor/RemovalRegistry.js"),
+    DiscoverHash: require("../vendor/sha512.js") };
+  const script = runInNewContext(readFileSync(require.resolve("../source.js"), "utf8") + "\nDiscoverSource", globals);
+  for (const address of [hybrid, legacy]) {
+    const ref = "epix://" + address + "/?file=" + itemId;
+    assert.equal(source.link(address, itemId), ref);
+    const host = address === hybrid ? address : "epix-" + address;
+    for (const prefix of ["epix://" + address, "http://localhost:42222/" + address, "http://127.0.0.1:50123/" + address,
+      "http://[::1]:81/" + address, "https://" + address + ".epix", "https://" + address + ".content.epix",
+      "http://" + host + ".localhost:9999"]) {
+      const url = prefix + "/?file=" + itemId;
+      assert.deepEqual(source.parse(url), { address, itemId });
+      assert.deepEqual({ ...script.parse(url) }, { address, itemId });
+      assert.equal(source.parse(url + share), null);
+    }
+  }
+});
+
+test("password, private wrapper capabilities, external sites and noncanonical paths never reach the wrapper", async () => {
+  const tail = "/" + hybrid + "/?file=" + itemId;
+  const bad = [href + share, href + "&wrapper_nonce=secret", href + "#x", href + "&file=" + itemId,
+    href.replace(itemId, itemId.toUpperCase()), href.replace(hybrid, hybrid.slice(0, -1) + "0"), href + "\n",
+    href.replace("/?", "/./?"), href.replace("/?", "/data/users/?"), href.replace("file=", "%66ile="),
+    "http://example.com" + tail, "https://127.0.0.1@remote.org" + tail, "http://localhost.bad" + tail,
+    "http://127.0.0.1:65536" + tail, "https://" + hybrid + ".epix.example/?file=" + itemId,
+    "http://" + hybrid + ".localhost" + tail, "epix://1BoatSLRHtKNngkdXEeobR76b53LETtpyT/?file=" + itemId, null, {}];
+  for (const value of bad) {
+    assert.equal(source.parse(value), null);
+    await assert.rejects(source.inspect(assert.fail, value), /public Lockr file/);
+  }
+  assert.throws(() => source.link(hybrid, "../file"));
+  assert.throws(() => source.link(legacy.toUpperCase(), itemId));
+});
+
+// The stub serves signed JSON documents only. No payload, thumbnail,
+// unrelated folder or extra lookup path has a response.
+function fixture({ layout = 3, name = "Clip.mp4", type, size = 2 ** 40, indexed = true,
+  folder = "a".repeat(32), object, address = hybrid, privateFolder = false, sha512 = digest("file") } = {}) {
+  const token = tokenFor(folder, privateFolder ? "encrypted" : "public");
+  const page = "data/folders/" + token + ".json";
+  const parent = { id: "b".repeat(32), name: "Gallery", parent: null };
+  const folders = folder ? [parent, { id: folder, parent: parent.id, name: "Été" }] : [];
+  const entry = { id: itemId, name, type, size, folder, object,
+    thumbnail: { id: "3".repeat(32), size: 400, sha512: digest("unrequested") } };
+  const root = { address, merged_type: "EpixLockr", files: {}, files_optional: {}, includes: {} };
+  const docs = new Map();
+  const calls = [];
+  const declared = (path, data) => {
+    const raw = JSON.stringify({version: 1, ...data});
+    docs.set(path, raw);
+    const fields = path === catalogPath ? root.files : root.files_optional;
+    fields[path] = {size: Buffer.byteLength(raw), sha512: digest(raw)};
+  };
+  function update(changes) {
+    Object.assign(entry, changes);
+    if (indexed) declared(page, { files: [entry] });
+    else declared(catalogPath, { files: [entry], folders });
+  }
+  if (indexed) {
+    declared(catalogPath, { indexed, folders, pages: [token], files: [] });
+    declared(lookupPath, { locations: { [itemId]: token } });
+  }
+
+  const locator = object ?? itemId;
+  const parts = "data/objects/" + locator + "/";
+  const dir = layout === 4 ? "data/public/objects/" + locator.slice(0, 2) + "/" :
+    folder ? "data/public/Gallery/Été/" : "data/public/";
+  const filename = layout === 4 ? locator + ".bin" : name;
+  const manifest = dir + "content.json";
+  function pin(changes) {
+    const raw = JSON.stringify({ address, inner_path: manifest, files: {},
+      files_optional: { [filename]: {size, sha512} }, ...changes });
+    docs.set(manifest, raw);
+    root.includes[manifest] = { optional_page: true, files_allowed: "^$", includes_allowed: false, page_sha512: digest(raw) };
+  }
+  if (layout) {
+    update({layout, sha512});
+    pin();
+  } else {
+    update({});
+    for (let i = 0; i < Math.ceil(size / chunk); i++) {
+      root.files_optional[parts + i + ".bin"] = {size: Math.min(chunk, size - i * chunk), sha512: digest("part" + i)};
+    }
+  }
+
+  const prefix = "cors-" + address + "/";
+  async function call(cmd, params) {
+    if (cmd === "corsPermission") {
+      assert.deepEqual(params, [address]);
+      calls.push(cmd);
+      return "ok";
+    }
+    assert.ok(params.inner_path.startsWith(prefix));
+    const path = params.inner_path.slice(prefix.length);
+    calls.push(cmd + " " + path);
+    if (path === "content.json") {
+      assert.equal(cmd, "fileGet");
+      assert.equal(params.required, calls.length === 2);
+      assert.equal(params.max_bytes, limit);
+      return JSON.stringify(root);
+    }
+    assert.ok(docs.has(path), "Unexpected file request for " + path);
+    const metadata = (root.files[path] || root.files_optional[path]);
+    assert.equal(params.max_bytes, path === manifest ? limit : metadata.size);
+    if (cmd === "fileNeed") return "ok";
+    assert.equal(cmd, "fileGet");
+    assert.equal(params.required, false);
+    return docs.get(path);
+  }
+  const inspect = () => source.inspect(call, source.link(address, itemId));
+  return { root, declared, docs, update, calls, call, inspect, manifest, filename, folder, folders, page, token, parts, entry, pin };
+}
+
+test("a large public file uses one lookup, one public folder and one pinned metadata page", async () => {
+  const f = fixture();
+  const portable = "http://localhost:8899/" + hybrid + "/?file=" + itemId;
+  assert.deepEqual(await source.inspect(f.call, portable), {
+    address:hybrid, itemId, name:"Clip.mp4", type:"video/mp4", size:2 ** 40, revision:digest("file")
+  });
+  const pages = [catalogPath, lookupPath, f.page, f.manifest];
+  assert.deepEqual(f.calls, ["corsPermission", "fileGet content.json",
+    ...pages.flatMap(path => ["fileNeed " + path, "fileGet " + path]), "fileGet content.json"]);
+});
+
+test("archives, PDFs and arbitrary binary objects return plain metadata without a viewer", async () => {
+  for (const [name, layout, type, explicit] of [
+    ["press.ZIP", 3, "application/zip"], ["readme.pdf", 3, "application/pdf"],
+    ["report.docx", 4, "application/vnd.openxmlformats-officedocument.wordprocessingml.document", true],
+    ["raw.dng", 4, "application/octet-stream"], ["stored.bin", 4, "application/octet-stream"]
+  ]) {
+    const f = fixture({name, layout, folder:null, type:explicit ? type : undefined,
+      object:layout === 4 && name !== "stored.bin" ? "6".repeat(32) : undefined});
+    assert.equal((await f.inspect()).type, type);
+    assert.ok(f.calls.includes("fileGet " + f.manifest));
+  }
+});
+
+test("the signed content digest survives renames and metadata changes but follows a new file", async () => {
+  const before = await fixture().inspect();
+  const rename = await fixture({name: "Renamed.mp4"}).inspect();
+  const replace = await fixture({sha512: digest("different file")}).inspect();
+  assert.equal(before.revision, rename.revision);
+  assert.notEqual(before.revision, replace.revision);
+  assert.equal(replace.revision, digest("different file"));
+});
+
+test("legacy revisions bind every ordered declaration without fetching any chunk", async () => {
+  const options = {address:legacy, layout:null, size:chunk * 2 + 10, indexed:false, folder:null};
+  const f = fixture(options);
+  const initial = await f.inspect();
+  const parts = [[chunk, digest("part0")], [chunk,digest("part1")], [10,digest("part2")]];
+  assert.equal(initial.revision, digest(JSON.stringify(parts)));
+  assert.deepEqual(f.calls, ["corsPermission", "fileGet content.json", "fileNeed " + catalogPath,
+    "fileGet " + catalogPath, "fileGet content.json"]);
+  const changed = fixture({...options, indexed:true});
+  changed.root.files_optional[changed.parts + "0.bin"].sha512 = digest("part1");
+  changed.root.files_optional[changed.parts + "1.bin"].sha512 = digest("part0");
+  assert.notEqual((await changed.inspect()).revision, initial.revision);
+  for (const damage of [{size: 11}, {sha512: "bad"}]) {
+    const broken = fixture(options);
+    Object.assign(broken.root.files_optional[broken.parts + "2.bin"], damage);
+    await assert.rejects(broken.inspect(), /Invalid/);
+  }
+});
+
+test("abort and permission denial stop immediately without any subsequent requests", async () => {
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(source.inspect(assert.fail, href, controller.signal), {name: "AbortError"});
+  await assert.rejects(source.inspect(async cmd => {
+    assert.equal(cmd,"corsPermission");
+    return "denied";
+  }, href), /not granted/);
+  const f = fixture();
+  const active = new AbortController();
+  await assert.rejects(source.inspect(async (cmd, params) => {
+    const result = await f.call(cmd, params);
+    if (cmd === "fileNeed") active.abort();
+    return result;
+  }, href, active.signal), {name: "AbortError"});
+  assert.deepEqual(f.calls, ["corsPermission", "fileGet content.json", "fileNeed " + catalogPath]);
+});
+
+test("private tokens are rejected before fetching the private page, and sealed root entries stay private", async () => {
+  const hidden = fixture({privateFolder:true});
+  await assert.rejects(hidden.inspect(), /not publicly listed/);
+  assert.equal(hidden.calls.at(-1), "fileGet " + lookupPath);
+  for (const fields of [{envelope: null}, {sealed: "protected"}, {auxiliary: "8".repeat(32)}]) {
+    const f = fixture({folder:null});
+    f.update({...fields, name:"private filename"});
+    await assert.rejects(f.inspect(), error => !error.message.includes("private filename") && /not publicly/.test(error.message));
+    assert.equal(f.calls.at(-1), "fileGet " + f.page);
+  }
+});
+
+test("only a signed personal Lockr can select a public page and a unique file", async () => {
+  for (const modify of [
+    f => { f.root.address = legacy; }, f => { f.root.lockr_manager = true; },
+    f => { f.root.merged_type = "EpixLockrIndex"; }, f => { delete f.root.merged_type; },
+    f => { f.root.files[catalogPath].size = limit + 1; },
+    f => { f.root.files_optional[catalogPath] = f.root.files[catalogPath]; },
+    f => { f.root.files[lookupPath] = f.root.files_optional[lookupPath]; },
+    f => { f.declared(lookupPath, { locations: {[itemId]: "../../a"} }); },
+    f => { f.declared(f.page, { files: [f.entry, f.entry] }); },
+    f => { f.update({folder:null}); }, f => { f.update({path:"data/public/other.mp4"}); },
+    f => { f.update({layout: "4"}); }, f => { f.update({object: "../../escape"}); },
+    f => { f.update({name:"abc" + share}); }, f => { f.update({name:"../private.mp4"}); },
+    f => { f.update({name:"x\u202eexe.mp4"}); }, f => { f.update({size: Number.MAX_SAFE_INTEGER + 1}); }
+  ]) {
+    const f = fixture();
+    modify(f);
+    await assert.rejects(f.inspect(), /Invalid|personal|not publicly/);
+    assert.ok(!f.calls.some(call => call.includes("data/public/")));
+  }
+});
+
+test("metadata is pinned at every step and cannot mix revisions during a sync", async () => {
+  const one = fixture();
+  for (const path of [catalogPath, lookupPath, one.page, one.manifest]) {
+    const f = fixture();
+    f.docs.set(path, f.docs.get(path).replace("version", "Version").replace("address","Address"));
+    await assert.rejects(f.inspect(), /changed/);
+  }
+  const f = fixture();
+  await assert.rejects(source.inspect(async (cmd, params) => {
+    const raw = await f.call(cmd, params);
+    if (cmd === "fileGet" && params.inner_path.endsWith(f.manifest)) f.root.modified = 200;
+    return raw;
+  },href), /changed/);
+});
+
+test("a signed child page must belong to this authority, with a matching optional declaration", async () => {
+  for (const mutate of [
+    f => { f.root.includes[f.manifest].includes_allowed = true; },
+    f => { f.root.includes[f.manifest].files_allowed = ".*"; },
+    f => { delete f.root.includes[f.manifest].page_sha512; },
+    f => f.pin({address:legacy}), f => f.pin({inner_path:"data/public/content.json"}),
+    f => f.pin({files:{[f.filename]:{}}}),
+    f => f.pin({files_optional:{[f.filename]:{size:8,sha512:f.entry.sha512}}}),
+    f => f.pin({files_optional:{[f.filename]:{size:f.entry.size,sha512:digest("other")}}})
+  ]) {
+    const f = fixture();
+    mutate(f);
+    await assert.rejects(f.inspect(), /Invalid|changed/);
+  }
+});
