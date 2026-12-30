@@ -18,7 +18,7 @@
     archive: "M3 4h18v5H3z M5 9v11h14V9 M10 13h4"
   };
   let state, loading, action, detach, timer, active = "latest", page = 1;
-  let shownSource, writing = false;
+  let shownSource, writing = false, composing = false, pendingUpdate = false;
 
   function node(tag, text, className) {
     const part = document.createElement(tag);
@@ -56,6 +56,7 @@
     action?.abort();
     action = null;
     shownSource = null;
+    composing = false;
     detach?.();
     detach = null;
     for (const link of el("body").querySelectorAll("a")) link.removeAttribute("href");
@@ -271,6 +272,7 @@
     const next = button("Check file", () => checkFile(user, link.value.trim()), "primary");
     show("Publish a file", node("p", "Choose one public file from Lockr or paste its link. Only a link and listing details are shared."),
       field("Lockr file link", link), node("small", "Checking the signed details may request access to the source Lockr. Encrypted files cannot be listed."), next);
+    composing = true;
     detach = files.installAttachments(el("body"), "textarea", {
       address: manager,
       onBusy: (_, busy) => { next.disabled = busy; },
@@ -302,6 +304,7 @@
       }
     };
     show("Listing details", group("meta", icon(Discover.kind(draft.type)), draft.name, size(draft.size)), form);
+    composing = true;
   }
 
   function review(user, draft, value) {
@@ -313,6 +316,7 @@
     show("Review listing", card(value), source(draft),
       node("p", "Publish as " + user.name + " in this directory? This replaces any listing you already made here for this file."),
       node("code", user.address), group("actions", button("Edit", () => edit(user, draft, value)), submit));
+    composing = true;
   }
 
   function about() {
@@ -357,6 +361,7 @@
     clearTimeout(timer);
     clearDialog();
     state = null;
+    pendingUpdate = false;
     for (const id of ["publish", "account", "about", "clone"]) el(id).disabled = true;
     for (const id of ["results", "pages", "total"]) el(id).replaceChildren();
     el("scope").textContent = "";
@@ -404,7 +409,13 @@
     }
     if (state && address && state.user.address !== address) return;
     if (!["community_index", "site_changed", "cert_changed", "file_deleted"].includes(name)) return;
-    if (writing && name === "community_index") return;
+    // Keep local input while unrelated votes arrive. Remove all search
+    // results immediately. The final write reads the current index again.
+    if (name === "community_index" && (composing || writing)) {
+      pendingUpdate = true;
+      for (const id of ["results", "pages", "total", "publisher"]) el(id).replaceChildren();
+      return;
+    }
     reset();
     message("Updating the directory…");
     timer = setTimeout(() => refresh(), 250);
@@ -416,8 +427,12 @@
   el("query").oninput = el("publisher").onchange = () => draw(1);
   el("about").onclick = about;
   el("refresh").onclick = () => refresh();
-  el("close").onclick = clearDialog;
-  dialog.oncancel = event => { event.preventDefault(); clearDialog(); };
+  function dismiss() {
+    if (pendingUpdate || writing) return refresh();
+    clearDialog();
+  }
+  el("close").onclick = dismiss;
+  dialog.oncancel = event => { event.preventDefault(); dismiss(); };
   for (const option of el("views").children) option.onclick = () => select(option.dataset.view);
   frame.on("request", changed);
   frame.on("openWebsocket", () => refresh());
@@ -427,5 +442,6 @@
     el("refresh").disabled = true;
   });
   addEventListener("pagehide", reset);
+  addEventListener("pageshow", event => { if (event.persisted) refresh(); });
   if (!frame.isEmbedded) message("Open this directory through EpixNet.", true);
 })();

@@ -12,6 +12,7 @@ const { fileKey } = require("../directory.js");
 const directory = "epix18c9p9yndy6yrnjweq98t7yv7629xvauesc08vg9uykh7eye4adzssg3m5n";
 const address = "epix1qgpqyqszqgpqyqszqgpqyqszqgpqyqszkufwp3";
 const signer = "epix1x8g58j92atv2qt8g3akakh6vufu95ps2v9vvfs";
+const manager = "epix18ketw9pqv0lyu9qfclfqf3qmsvge8d9655a8lkhzqxckc0hjvd2qfnkx2a";
 const wrapper = "http://127.0.0.1:39471";
 const origin = "http://" + directory + ".localhost:39471";
 const target = "a".repeat(32), sibling = "b".repeat(32), own = "c".repeat(32);
@@ -80,7 +81,12 @@ async function mount(page, node, failures) {
     '<style>html,body,iframe{margin:0;border:none;width:100%;height:100%;display:block}</style>' +
     '<script>addEventListener("message",async e=>{' +
     'const {cmd,params,id,wrapper_nonce}=e.data;if(e.origin!=="' + origin + '"||wrapper_nonce!=="fixtureNonce")return;' +
-    'if(cmd==="innerReady")return e.source.postMessage({cmd:"wrapperOpenedWebsocket"},e.origin);' +
+    'if(cmd==="innerReady")return e.source.postMessage({cmd:"wrapperOpenedWebsocket",xitePicker:true},e.origin);' +
+    'if(cmd==="wrapperOpenPicker"){' +
+    'const port=e.ports[0];window.picker=e.data.address;' +
+    'port.onmessage=({data})=>{if(data.type==="request"&&!data.files.length)' +
+    'port.postMessage({type:"result",links:["epix://' + address + '/?file=' + own + '"]})};' +
+    'port.postMessage({type:"ready"});return}' +
     'if(cmd==="wrapperReplaceState")return;' +
     'const result=await window.reply(cmd,params);e.source.postMessage({cmd:"response",to:id,result},e.origin)' +
     '})</script><iframe src="' + origin + '/index.html?wrapper_nonce=fixtureNonce"></iframe>';
@@ -110,6 +116,10 @@ async function run(page) {
   const search = frame.getByRole("searchbox", {name: "Search files"});
   const card = text => frame.locator("#results article").filter({hasText: text});
   const button = (name, within = frame) => within.getByRole("button", {name, exact: true});
+  const sync = () => page.evaluate(address => {
+    const update = {cmd:"setSiteInfo", params:{address, event:["community_index"]}};
+    document.querySelector("iframe").contentWindow.postMessage(update, new URL(document.querySelector("iframe").src).origin);
+  }, directory);
   const reviewed = card("File under review");
   const guide = card("Community guide");
   const mine = card("Reading list");
@@ -136,6 +146,11 @@ async function run(page) {
   await button("Publish a file").click();
   const input = dialog.getByLabel("Lockr file link");
   const href = "http://localhost:42512/" + address + "/?file=" + own;
+  await button("Attach from Lockr", dialog).click();
+  await dialog.getByText("1 file attached.").waitFor();
+  assert.equal(await input.inputValue(), "epix://" + address + "/?file=" + own);
+  assert.equal(await page.evaluate(() => window.picker), manager);
+  noReads();
   const secret = "v1." + "A".repeat(118);
   await input.fill(href + "&share=" + secret);
   const check = button("Check file", dialog);
@@ -146,6 +161,9 @@ async function run(page) {
   await check.click();
   await dialog.getByLabel("Title", {exact:true}).fill("Reading list");
   await dialog.getByLabel("Description", {exact:true}).fill("Public notes");
+  await sync();
+  await guide.waitFor({state:"hidden"});
+  assert.equal(await dialog.getByLabel("Title", {exact:true}).inputValue(), "Reading list");
   await button("Review listing", dialog).click();
   assert.equal(node.requests("communityIndexPut").length, 0);
   await fits(dialog);
@@ -162,7 +180,10 @@ async function run(page) {
   await button("Check and open", dialog).click();
   const open = dialog.getByRole("link", {name:"Open in Lockr"});
   assert.equal(await open.getAttribute("href"), wrapper + "/" + address + "/?file=" + own);
-  await close();
+  await sync();
+  await dialog.waitFor({state:"hidden"});
+  await mine.waitFor();
+  assert.equal(await frame.locator("#body a[href]").count(), 0);
 
   await button("Details", mine).click();
   await button("Withdraw", dialog).click();
