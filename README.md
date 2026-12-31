@@ -144,7 +144,7 @@ python3 tests/clone.native.py --epixnet /path/to/EpixNet /path/to/signed-directo
 ```
 
 The public bundle includes local copies of
-[EpixFrame and EpixFiles](https://github.com/EpixZone/epixframe/tree/1890ed036fa3b04fa9c0582b1526357c3c8f5fa7/dist),
+[EpixFrame and EpixFiles](https://github.com/EpixZone/epixframe/tree/22be65a4fcefb37e57e5a5a7e9860af3fb3b6d3f/dist),
 the [preview styles and worker](https://github.com/EpixZone/epixframe/tree/22be65a4fcefb37e57e5a5a7e9860af3fb3b6d3f/extras)
 and the [EpixSites removal registry](https://github.com/EpixZone/EpixSites-Xite/blob/96b54e44266489154edf0087d8785bdcc560599d/js/utils/RemovalRegistry.js).
 Run `npm run build:hash` to rebuild the digest helper from `src/hash.mjs`
