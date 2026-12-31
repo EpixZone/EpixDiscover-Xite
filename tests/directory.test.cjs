@@ -282,9 +282,16 @@ test("the checked creator remains distinct from the listing publisher and never 
 });
 
 test("creator changes or a revoked link require another review before listing", async () => {
-  for (const change of [null, { xid: "other.epix", author: index }, { xid: "artist.epix", author: signer }]) {
+  const xid = { v: 2, kind: "xid", xid: "artist.epix", author: index, signature: "first" };
+  const wallet = { v: 2, kind: "wallet", account: "0x" + "ab".repeat(20), signature: "second" };
+  for (const [creator, change] of [
+    [xid, null], [xid, { ...xid, xid: "other.epix" }], [xid, { ...xid, author: signer }],
+    [xid, { v: 1, xid: xid.xid, author: index, signature: xid.signature }],
+    [xid, wallet], [wallet, null], [null, wallet], [wallet, { ...wallet, account: "0x" + "cd".repeat(20) }],
+    [wallet, { ...wallet, signature: "replacement" }]
+  ]) {
     const { behavior, directory, user, writes } = fixture();
-    behavior.value.creator = { xid: "artist.epix", author: index };
+    behavior.value.creator = creator;
     const draft = await directory.prepare(user, href);
     behavior.value.creator = change;
     await assert.rejects(directory.publish(draft, "Title", ""), /Creator verification changed/);

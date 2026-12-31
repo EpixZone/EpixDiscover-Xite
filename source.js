@@ -250,20 +250,35 @@ const DiscoverSource = (() => {
 
   const isSigner = value => valid(value) && value.length === 43;
 
-  // Lockr signs the stored media type, before the viewer applies a fallback.
-  // Only the owner-pinned object formats have a single signed file digest.
-  function creatorPayload(address, entry) {
-    const proof = entry.creator;
-    check(entry.layout === 3 || entry.layout === 4);
-    check(entry.type === undefined || (typeof entry.type === "string" && entry.type.length <= 160));
+  function checkFields(proof, fields) {
+    check(Object.keys(proof).length === fields.length && fields.every(key => Object.hasOwn(proof, key)));
+  }
+
+  function checkCreator(proof) {
+    check(record(proof) && (proof.v === 1 || proof.v === 2));
+    if (proof.v === 2 && proof.kind === "wallet") {
+      checkFields(proof, ["v", "kind", "account", "signature"]);
+      const { account, signature } = proof;
+      check(typeof account === "string" && /^0x[a-f0-9]{40}$/.test(account) && account !== "0x" + "0".repeat(40));
+      check(typeof signature === "string" && /^0x[a-f0-9]{130}$/.test(signature));
+      return;
+    }
     const fields = ["v", "xid", "author", "signature"];
-    check(record(proof) && Object.keys(proof).length === fields.length && fields.every(key => Object.hasOwn(proof, key)));
-    check(proof.v === 1);
+    if (proof.v === 2) {
+      check(proof.kind === "xid");
+      fields.push("kind");
+    }
+    checkFields(proof, fields);
     const { xid, author, signature } = proof;
     check(typeof xid === "string" && /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?\.epix$/.test(xid));
     check(isSigner(author) && typeof signature === "string" && /^[A-Za-z0-9+/]{87}=$/.test(signature));
-    return JSON.stringify(["Epix Lockr file creator", 1, address, entry.id, entry.sha512,
-      entry.size, entry.name, entry.type || "", xid, author]);
+    check(btoa(atob(signature)) === signature);
+  }
+
+  // Hash the stored media type before the viewer applies its fallback.
+  function creatorSubject(source, entry) {
+    const revision = hash.digest(JSON.stringify(["public", entry.sha512, entry.size, entry.name, entry.type || ""]));
+    return { source, scope: "epix-lockr-file-v1", id: entry.id, revision };
   }
 
   function activeSigner(snapshot, xid, author) {
@@ -277,18 +292,32 @@ const DiscoverSource = (() => {
     return keys.get(author) === true;
   }
 
-  // A creator signature is optional. Never expose a claimed xID when the
-  // signature or its current chain link cannot be confirmed.
+  async function verifyLegacyCreator(call, address, entry, signal) {
+    const { xid, author, signature } = entry.creator;
+    const payload = JSON.stringify(["Epix Lockr file creator", 1, address, entry.id, entry.sha512,
+      entry.size, entry.name, entry.type || "", xid, author]);
+    check(await call("ecdsaVerify", [payload, author, signature]) === true);
+    signal?.throwIfAborted();
+    const snapshot = await call("xidResolveName", [xid]);
+    check(activeSigner(snapshot, xid, author));
+  }
+
+  // Only owner-pinned objects have a single signed file digest. Keep the
+  // checked proof for review and never retry a failed v2 check as v1.
   async function creatorOf(call, address, entry, signal) {
     if (!Object.hasOwn(entry, "creator")) return null;
     try {
-      const payload = creatorPayload(address, entry);
-      const { xid, author, signature } = entry.creator;
-      check(await call("ecdsaVerify", [payload, author, signature]) === true);
-      signal?.throwIfAborted();
-      const snapshot = await call("xidResolveName", [xid]);
-      check(activeSigner(snapshot, xid, author));
-      return Object.freeze({ xid, author });
+      check(entry.layout === 3 || entry.layout === 4);
+      check(entry.type === undefined || (typeof entry.type === "string" && entry.type.length <= 160));
+      const proof = entry.creator;
+      checkCreator(proof);
+      if (proof.v === 1) {
+        await verifyLegacyCreator(call, address, entry, signal);
+      } else {
+        const subject = creatorSubject(address, entry);
+        check(await call("creatorVerify", { subject, proof }) === true);
+      }
+      return Object.freeze(proof);
     } catch {
       signal?.throwIfAborted();
       return null;

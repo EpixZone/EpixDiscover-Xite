@@ -213,8 +213,11 @@
 
   function creatorInfo(creator) {
     if (!creator) return node("small", "No verified creator for this version.", "creator");
-    return group("creator verified", node("strong", "Verified creator · " + creator.xid),
-      node("small", "This xID signed this file version. A signature does not prove copyright ownership."));
+    const wallet = creator.kind === "wallet";
+    const name = wallet ? creator.account : creator.xid;
+    const signer = wallet ? "wallet" : "xID";
+    return group("creator verified", node("strong", "Verified creator · " + name),
+      node("small", "This " + signer + " signed this file version. A signature does not prove copyright ownership."));
   }
 
   function details(row) {

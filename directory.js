@@ -193,7 +193,7 @@ const Discover = (() => {
       signal?.throwIfAborted();
       const file = await this.source.inspect(this.call, href, signal);
       reviewed(file, draft);
-      check(file.creator?.xid === draft.creator?.xid && file.creator?.author === draft.creator?.author,
+      check(["v", "kind", "account", "xid", "author", "signature"].every(key => file.creator?.[key] === draft.creator?.[key]),
         "Creator verification changed. Check the file again before publishing.");
       const state = await this.#current(user, signal);
       allowed(state.counts, address, itemId);
