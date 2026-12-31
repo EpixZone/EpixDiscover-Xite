@@ -73,6 +73,8 @@ article h3, article p { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box
 .buttons { padding-top: 13px; border-top: 1px solid var(--line) }
 .buttons button { padding: 8px 10px }
 .file-view { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px }
+.creator { display: grid; gap: 3px; padding: 10px 13px; border-radius: 10px; background: var(--page) }
+.creator.verified { color: #126950; background: #e8f7f1; font-size: .925rem }
 .file-view .preview:empty, #body .actions:empty { display: none }
 .file-view .lockr-card { margin: 0; --epix-link: var(--blue); --epix-border: var(--line) }
 dialog:has(.lockr-card) { max-width: min(740px, calc(100% - 24px)) }

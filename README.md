@@ -35,6 +35,21 @@ it also shows vote counts for the file and its source.
    portable `epix://` link to share it. The destination is a live source,
    and can change after verification. Only open files from sources you trust.
 
+## Check the creator
+
+**Listed by** identifies the person who submitted the listing. After
+**Check and open**, **Verified creator** identifies the active xID that
+signed this particular file version in the source Lockr. The signature
+covers the Lockr address, file ID, content digest, size, filename, stored
+media type, xID and linked signing address. EpixNet checks the signature
+and resolves the current xID link. A signature alone cannot establish
+copyright ownership or file safety.
+
+Discover shows **No verified creator for this version** for unsigned
+files, older chunk layouts, invalid signatures, revoked signers and
+unavailable lookups. You can still open a matching public file. Checking
+the creator uses metadata only. Searches never trigger creator lookups.
+
 ## Publish and withdraw
 
 1. Select a linked xID. Open **Publish a file** and choose **Attach from Lockr**
@@ -43,8 +58,13 @@ it also shows vote counts for the file and its source.
    upload to your Lockr, but the directory receives only the link. Password
    links, private files and arbitrary external URLs cannot be listed through
    the publishing form.
-3. Enter a title and optional description. Review the source file, xID
-   and destination directory. Choose **Publish listing** to sign and sync it.
+3. Enter a title and optional description. Review the source file,
+   creator status, publishing xID and destination directory. Choose
+   **Publish listing** to sign and sync it. If creator verification
+   changes during review, check the file again before publishing.
+
+The creator signature stays in Lockr. Discover checks it when you
+open a file or prepare a listing and checks it again before publishing.
 
 A public listing contains the source address, stable file ID, filename,
 type, byte size, reviewed revision, title, description, publication time

@@ -335,6 +335,80 @@ async function run(page) {
   assert.deepEqual(failures, []);
 }
 
+function creatorFixture() {
+  const node = fixture();
+  const creator = { v: 1, xid: "artist.epix", author: address, signature: Buffer.alloc(65, 1).toString("base64") };
+  const version = digest("abc");
+  const entry = { id: own, layout: 3, name: "Notes.txt", type: "text/plain", size: 3, sha512: version, creator };
+  const manifest = "data/public/content.json";
+  const child = JSON.stringify({ address, inner_path: manifest,
+    files_optional: { [entry.name]: { size: 3, sha512: version } } });
+  const files = JSON.stringify({ version: 1, files: [entry] });
+  const signed = JSON.stringify({ address, merged_type: "EpixLockr",
+    files: { [path]: { size: Buffer.byteLength(files), sha512: digest(files) } },
+    includes: { [manifest]: { optional_page: true, files_allowed: "^$", includes_allowed: false, page_sha512: digest(child) } }
+  });
+  const docs = new Map([["content.json", signed], [path, files], [manifest, child]]);
+  const identity = { address, active: true, revoked_at: 0, revoked_at_time: 0 };
+  const call = node.call;
+  node.call = (cmd, params) => {
+    if (cmd === "ecdsaVerify") {
+      assert.deepEqual(params, [JSON.stringify(["Epix Lockr file creator", 1, address, own,
+        version, 3, entry.name, entry.type, creator.xid, address]), address, creator.signature]);
+      return true;
+    }
+    if (cmd === "xidResolveName") {
+      assert.deepEqual(params, [creator.xid]);
+      node.calls.push([cmd, params]);
+      return { name: "artist", tld: "epix", identities: [identity] };
+    }
+    if (cmd === "fileGet" || cmd === "fileNeed") {
+      const inner = params.inner_path.slice(("cors-" + address + "/").length);
+      assert.ok(docs.has(inner));
+      return cmd === "fileGet" ? docs.get(inner) : "ok";
+    }
+    return call(cmd, params);
+  };
+  return { node, identity };
+}
+
+async function checkCreator(page) {
+  const failures = [];
+  const { node, identity } = creatorFixture();
+  const frame = await mount(page, node, failures);
+  const dialog = frame.getByRole("dialog");
+  const button = (name, scope = dialog) => scope.getByRole("button", { name, exact: true });
+  const badge = dialog.getByText("Verified creator · artist.epix", { exact: true });
+  await button("Publish a file", frame).click();
+  await dialog.getByLabel("Lockr file link").fill("epix://" + address + "/?file=" + own);
+  await button("Check file").click();
+  await badge.waitFor();
+  await button("Review listing").click();
+  await badge.waitFor();
+  await dialog.getByText(/Publish as reader\.epix/).waitFor();
+  await button("Publish listing").click();
+  const row = frame.locator("#results article").filter({ hasText: "Notes.txt" });
+  await row.waitFor();
+  assert.equal(node.requests("xidResolveName").length, 2);
+  assert.ok(!JSON.stringify(node.requests("communityIndexPut")).includes("artist.epix"));
+  assert.doesNotMatch(await row.innerText(), /artist\.epix/);
+  await button("Details", row).click();
+  await dialog.getByText(/Listed by reader\.epix/).waitFor();
+  assert.equal(await badge.count(), 0);
+  await button("Check and open").click();
+  await badge.waitFor();
+  assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  await button("Close").click();
+  identity.revoked_at = 120;
+  await button("Details", row).click();
+  await button("Check and open").click();
+  await dialog.getByText("No verified creator for this version.", { exact: true }).waitFor();
+  await dialog.getByRole("link", { name: "Open in Lockr" }).waitFor();
+  assert.doesNotMatch(await dialog.innerText(), /artist\.epix/);
+  assert.equal(node.requests("xidResolveName").length, 4);
+  assert.deepEqual(failures, []);
+}
+
 test("Discover through the EpixNet wrapper", async t => {
   const browser = await chromium.launch();
   try {
@@ -346,5 +420,11 @@ test("Discover through the EpixNet wrapper", async t => {
         finally { await page.close(); }
       });
     }
+    await t.test("verified creator appears only after checking and disappears after revocation", async () => {
+      const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, serviceWorkers: "block" });
+      page.setDefaultTimeout(5000);
+      try { await checkCreator(page); }
+      finally { await page.close(); }
+    });
   } finally { await browser.close(); }
 });

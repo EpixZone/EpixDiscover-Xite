@@ -248,6 +248,53 @@ const DiscoverSource = (() => {
     return type;
   }
 
+  const isSigner = value => valid(value) && value.length === 43;
+
+  // Lockr signs the stored media type, before the viewer applies a fallback.
+  // Only the owner-pinned object formats have a single signed file digest.
+  function creatorPayload(address, entry) {
+    const proof = entry.creator;
+    check(entry.layout === 3 || entry.layout === 4);
+    check(entry.type === undefined || (typeof entry.type === "string" && entry.type.length <= 160));
+    const fields = ["v", "xid", "author", "signature"];
+    check(record(proof) && Object.keys(proof).length === fields.length && fields.every(key => Object.hasOwn(proof, key)));
+    check(proof.v === 1);
+    const { xid, author, signature } = proof;
+    check(typeof xid === "string" && /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?\.epix$/.test(xid));
+    check(isSigner(author) && typeof signature === "string" && /^[A-Za-z0-9+/]{87}=$/.test(signature));
+    return JSON.stringify(["Epix Lockr file creator", 1, address, entry.id, entry.sha512,
+      entry.size, entry.name, entry.type || "", xid, author]);
+  }
+
+  function activeSigner(snapshot, xid, author) {
+    check(record(snapshot) && !snapshot.error && snapshot.name === xid.slice(0, -5) && snapshot.tld === "epix");
+    check(Array.isArray(snapshot.identities) && snapshot.identities.length <= 64);
+    const keys = new Map();
+    for (const identity of snapshot.identities) {
+      check(isSigner(identity?.address) && !keys.has(identity.address));
+      keys.set(identity.address, identity.active === true && identity.revoked_at === 0 && identity.revoked_at_time === 0);
+    }
+    return keys.get(author) === true;
+  }
+
+  // A creator signature is optional. Never expose a claimed xID when the
+  // signature or its current chain link cannot be confirmed.
+  async function creatorOf(call, address, entry, signal) {
+    if (!Object.hasOwn(entry, "creator")) return null;
+    try {
+      const payload = creatorPayload(address, entry);
+      const { xid, author, signature } = entry.creator;
+      check(await call("ecdsaVerify", [payload, author, signature]) === true);
+      signal?.throwIfAborted();
+      const snapshot = await call("xidResolveName", [xid]);
+      check(activeSigner(snapshot, xid, author));
+      return Object.freeze({ xid, author });
+    } catch {
+      signal?.throwIfAborted();
+      return null;
+    }
+  }
+
   async function inspect(call, href, signal) {
     const ref = parse(href);
     check(ref, "Choose a public Lockr file link without a password or extra parameters.");
@@ -267,8 +314,9 @@ const DiscoverSource = (() => {
     const names = ancestors(folders, entry.folder ?? null);
     const revision = Object.hasOwn(entry, "layout") ? await objectRevision(root, entry, names, source.read)
       : chunkRevision(root, entry);
+    const creator = await creatorOf(call, ref.address, entry, signal);
     check(await source.root(false) === raw, changed);
-    return { ...ref, name: entry.name, type: media(entry), size: entry.size, revision };
+    return { ...ref, name: entry.name, type: media(entry), size: entry.size, revision, creator };
   }
 
   return { parse, link, inspect };
