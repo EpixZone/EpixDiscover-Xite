@@ -6,8 +6,10 @@
 }
 * { box-sizing: border-box }
 body, h1, h2, h3, p { margin: 0 }
-button, input, textarea, select, .button { font: inherit; color: inherit; min-width: 0 }
-button, .button, input, select, textarea { border: 1px solid var(--line); border-radius: 11px; background: var(--paper); padding: 11px 14px }
+button, .button, input, select, textarea {
+  font: inherit; color: inherit; min-width: 0;
+  border: 1px solid var(--line); border-radius: 11px; background: var(--paper); padding: 11px 14px
+}
 button, .button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; cursor: pointer; font-size: .9rem; font-weight: 630; text-decoration: none; line-height: 1.35; transition: background .15s, border-color .15s }
 button:disabled { opacity: .6; cursor: default }
 button:hover:enabled, .button:hover { border-color: #91a5cf; background: var(--wash) }
@@ -39,7 +41,7 @@ p, small, #total, #notice, #message, .source, .epix-attachments { color: var(--m
 small, .source { font-size: .84rem }
 #total, #notice, #message { font-size: .92rem }
 #notice:empty, #message:empty, #pages:empty, [hidden] { display: none }
-#notice, #message, .note { padding: 13px 15px; background: var(--wash); border-radius: 10px; margin-block: 12px; overflow-wrap: anywhere }
+#notice, #message, .note { display: block; padding: 13px 15px; background: var(--wash); border-radius: 10px; margin-block: 12px; overflow-wrap: anywhere }
 .warning, #notice.error, #message.error { color: var(--warn); background: #fff0dc }
 .search { position: relative; flex: 1 }
 .search svg { position: absolute; top: 50%; transform: translateY(-50%); left: 18px; color: var(--muted) }

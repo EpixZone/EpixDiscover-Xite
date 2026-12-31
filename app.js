@@ -270,7 +270,7 @@
     form.append(field("Vote as " + user.name, select), Object.assign(node("button", "Submit vote", "primary"), { type: "submit" }));
     form.onsubmit = event => {
       event.preventDefault();
-      save(signal => directory.vote(user, row, scope, select.value, signal), "Vote signed. EpixNet will sync it with peers.");
+      return save(signal => directory.vote(user, row, scope, select.value, signal), "Vote signed. EpixNet will sync it with peers.");
     };
     const warning = item ? "This vote affects only this file in this directory." :
       "Removing this source hides every file from this Lockr in this directory.";
@@ -333,7 +333,7 @@
   function review(user, draft, value) {
     const submit = button("Publish listing", () => {
       if (writing) return;
-      save(signal => directory.publish(draft, value.title, value.description, signal),
+      return save(signal => directory.publish(draft, value.title, value.description, signal),
         "Listing signed by " + user.name + ". EpixNet will sync it with peers.");
     }, "primary");
     show("Review listing", card(value), source(draft),
@@ -423,7 +423,9 @@
       if (loading !== request) return;
       state = next;
       const publishers = new Set(state.rows.map(row => row.xid));
-      for (const name of [...publishers].sort()) el("publisher").add(new Option(name, name));
+      for (const name of [...publishers].sort((a, b) => a.localeCompare(b))) {
+        el("publisher").add(new Option(name, name));
+      }
       if (publishers.has(previous)) el("publisher").value = previous;
       const title = state.user.label === "Epix Discover" ? "Directory" : state.user.label;
       el("scope").textContent = title + " · …" + state.user.address.slice(-10);
@@ -483,7 +485,10 @@
     clearDialog();
   }
   el("close").onclick = dismiss;
-  dialog.oncancel = event => { event.preventDefault(); dismiss(); };
+  dialog.oncancel = event => {
+    event.preventDefault();
+    return dismiss();
+  };
   for (const option of el("views").children) option.onclick = () => select(option.dataset.view);
   frame.on("request", changed);
   frame.on("openWebsocket", () => refresh());
@@ -493,6 +498,6 @@
     el("refresh").disabled = true;
   });
   addEventListener("pagehide", reset);
-  addEventListener("pageshow", event => { if (event.persisted) refresh(); });
+  addEventListener("pageshow", event => event.persisted && refresh());
   if (!frame.isEmbedded) message("Open this directory through EpixNet.", true);
 })();

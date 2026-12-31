@@ -13,8 +13,8 @@ const directory = "epix18c9p9yndy6yrnjweq98t7yv7629xvauesc08vg9uykh7eye4adzssg3m
 const address = "epix1qgpqyqszqgpqyqszqgpqyqszqgpqyqszkufwp3";
 const signer = "epix1x8g58j92atv2qt8g3akakh6vufu95ps2v9vvfs";
 const manager = "epix18ketw9pqv0lyu9qfclfqf3qmsvge8d9655a8lkhzqxckc0hjvd2qfnkx2a";
-const wrapper = "http://127.0.0.1:39471";
-const origin = "http://" + directory + ".localhost:39471";
+const wrapper = "https://127.0.0.1:39471";
+const origin = "https://" + directory + ".localhost:39471";
 const target = "a".repeat(32), sibling = "b".repeat(32), own = "c".repeat(32);
 const digest = text => createHash("sha512").update(text).digest("hex").slice(0, 64);
 const imageBytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
@@ -137,11 +137,12 @@ async function run(page) {
   const search = frame.getByRole("searchbox", {name: "Search files"});
   const card = text => frame.locator("#results article").filter({hasText: text});
   const button = (name, within = frame) => within.getByRole("button", {name, exact: true});
-  const sync = (event = ["community_index"], policy) => page.evaluate(({address, event, policy}) => {
+  const sync = policy => page.evaluate(({address, policy}) => {
+    const event = policy ? ["updated", true] : ["community_index"];
     const content = policy ? {settings:{communityIndex:policy}} : undefined;
     const update = {cmd:"setSiteInfo", params:{address, event, content}};
     document.querySelector("iframe").contentWindow.postMessage(update, new URL(document.querySelector("iframe").src).origin);
-  }, {address:directory, event, policy});
+  }, {address:directory, policy});
   const reviewed = card("File under review");
   const guide = card("Community guide");
   const mine = card("Reading list");
@@ -149,6 +150,7 @@ async function run(page) {
   const reviewVote = async row => {
     await button("Details", row).click();
     await button("Vote on file", dialog).click();
+    await dialog.getByRole("heading", {name: "Vote on file", exact: true}).waitFor();
   };
   const checkVoteLocation = async row => {
     assert.equal(await frame.locator("#results").getByRole("button", {name:/vote/i}).count(), 0);
@@ -177,6 +179,22 @@ async function run(page) {
   await checkVoteLocation(guide);
   noReads();
 
+  // The browser restores the same document when navigating back.
+  const body = frame.locator("body");
+  await body.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", {persisted:true})));
+  await guide.waitFor({state:"hidden"});
+  await body.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", {persisted:true})));
+  await guide.waitFor();
+
+  // A pending index update must survive cancelling a draft with Escape.
+  await button("Publish a file").click();
+  await sync();
+  await guide.waitFor({state:"hidden"});
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({state:"hidden"});
+  await guide.waitFor();
+  assert.equal(node.requests("communityIndexPut").length, 0);
+
   await button("Publish a file").click();
   const input = dialog.getByLabel("Lockr file link");
   const href = "http://localhost:42512/" + address + "/?file=" + own;
@@ -189,7 +207,7 @@ async function run(page) {
   await input.fill(href + "&share=" + secret);
   const check = button("Check file", dialog);
   await check.click();
-  await dialog.locator("#message.error").waitFor();
+  await dialog.getByRole("status").and(dialog.locator("#message.error")).waitFor();
   noReads();
   await input.fill(href);
   await check.click();
@@ -207,6 +225,8 @@ async function run(page) {
   await button("My listings").click();
   await mine.waitFor();
   assert.equal(await guide.count(), 0);
+  assert.deepEqual(await frame.locator("#publisher option").allTextContents(),
+    ["All publishers", "editor.epix", "reader.epix"]);
   assert.equal(node.requests("communityIndexPut")[0].value.name, source.name);
   assert.ok(!JSON.stringify(node.calls).includes(secret));
 
@@ -269,16 +289,16 @@ async function run(page) {
   // completions leave open dialogs alone. A real change cancels a stale vote.
   const policy = node.site.content.settings.communityIndex;
   await reviewVote(guide);
-  await sync(["updated", true], policy);
+  await sync(policy);
   await dialog.locator("select").selectOption("keep");
   node.state.moderation = false;
-  await sync(["updated", true], {...policy, moderation:false});
+  await sync({...policy, moderation:false});
   await frame.getByText("Community voting off", {exact:true}).waitFor();
   assert.equal(await dialog.count(), 0);
   assert.equal(await button("Vote", guide).count(), 0);
   assert.equal(node.requests("communityIndexVote").length, 1);
   delete node.state.moderation;
-  await sync(["updated", true], policy);
+  await sync(policy);
   await checkVoteLocation(guide);
 
   // Signing the policy uses the clone owner's local key, independently of xID selection.
@@ -288,7 +308,7 @@ async function run(page) {
   await button("Manage voting").click();
   await button("Turn voting off", dialog).click();
   await frame.getByText("Community voting off", {exact:true}).waitFor();
-  await frame.locator("#notice.error").filter({hasText:"saved locally"}).waitFor();
+  await frame.getByRole("status").filter({hasText:"saved locally"}).waitFor();
   await fits(frame.locator("html"));
   await capture("voting-off");
   assert.equal(await reviewed.count(), 0);
