@@ -35,6 +35,27 @@ it also shows vote counts for the file and its source.
    portable `epix://` link to share it. The destination is a live source,
    and can change after verification. Only open files from sources you trust.
 
+## Check the creator
+
+**Listed by** identifies the person who submitted the listing. After
+**Check and open**, **Verified creator** shows the xID or full `0x`
+wallet address that signed this file version. A creator can sign with a
+wallet without linking an xID. Publishing a listing still requires an xID.
+The signature covers the Lockr address, file ID, content digest, size,
+filename and stored media type. It cannot establish copyright ownership
+or file safety.
+
+Discover asks EpixNet to check version 2 proofs with `creatorVerify`.
+EpixNet checks the wallet signature or the linked identity signature
+and current xID link. Readers need no wallet connection or additional
+permissions. Discover can also check older version 1 xID signatures.
+
+Discover shows **No verified creator for this version** for unsigned
+files, older chunk layouts, invalid signatures, revoked signers,
+unsupported proofs and unavailable lookups. You can still open a
+matching public file. Checking the creator uses metadata only.
+Searches never trigger creator lookups.
+
 ## Publish and withdraw
 
 1. Select a linked xID. Open **Publish a file** and choose **Attach from Lockr**
@@ -43,8 +64,13 @@ it also shows vote counts for the file and its source.
    upload to your Lockr, but the directory receives only the link. Password
    links, private files and arbitrary external URLs cannot be listed through
    the publishing form.
-3. Enter a title and optional description. Review the source file, xID
-   and destination directory. Choose **Publish listing** to sign and sync it.
+3. Enter a title and optional description. Review the source file,
+   creator status, publishing xID and destination directory. Choose
+   **Publish listing** to sign and sync it. If the verified creator or
+   signature changes during review, check the file again before publishing.
+
+The creator signature stays in Lockr. Discover checks it when you
+open a file or prepare a listing and checks it again before publishing.
 
 A public listing contains the source address, stable file ID, filename,
 type, byte size, reviewed revision, title, description, publication time

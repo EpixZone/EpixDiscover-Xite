@@ -178,7 +178,7 @@ test("anonymous readers can check listings, but cannot publish, withdraw or vote
   delete site.cert_user_id;
   const { user } = await directory.read();
   assert.equal(user.name, null);
-  assert.equal(await directory.verify(user, row), href);
+  assert.equal((await directory.verify(user, row)).href, href);
   await assert.rejects(directory.prepare(user, href));
   await assert.rejects(directory.withdraw(user, row));
   await assert.rejects(directory.vote(user, row, "file", "keep"));
@@ -257,7 +257,7 @@ test("disabling voting blocks stale ballots while keeping removals, verification
   for (const scope of ["source", "file"]) {
     await assert.rejects(directory.vote(user, row, scope, "keep"), /voting is off/);
   }
-  assert.equal(await directory.verify(user, row), href);
+  assert.equal((await directory.verify(user, row)).href, href);
   const draft = await directory.prepare(user, href);
   await directory.publish(draft, "Seasons", "Field notes");
   await directory.withdraw(user, row);
@@ -265,4 +265,36 @@ test("disabling voting blocks stale ballots while keeping removals, verification
   result.counts[key] = decision;
   assert.equal((await directory.read()).rows.length, 0);
   await assert.rejects(directory.prepare(user, href), /removed/);
+});
+
+test("the checked creator remains distinct from the listing publisher and never enters a listing", async () => {
+  const { behavior, directory, user, row, writes } = fixture();
+  const creator = { xid: "artist.epix", author: index };
+  behavior.value.creator = creator;
+  assert.equal(row.xid, "alice.epix");
+  assert.deepEqual(await directory.verify(user, row), { href, creator });
+  const draft = await directory.prepare(user, href);
+  assert.deepEqual(draft.creator, creator);
+  await directory.publish(draft, metadata.title, metadata.description);
+  assert.deepEqual(writes[0][1].value, metadata);
+  behavior.value.creator = null;
+  assert.deepEqual(await directory.verify(user, row), { href, creator: null });
+});
+
+test("creator changes or a revoked link require another review before listing", async () => {
+  const xid = { v: 2, kind: "xid", xid: "artist.epix", author: index, signature: "first" };
+  const wallet = { v: 2, kind: "wallet", account: "0x" + "ab".repeat(20), signature: "second" };
+  for (const [creator, change] of [
+    [xid, null], [xid, { ...xid, xid: "other.epix" }], [xid, { ...xid, author: signer }],
+    [xid, { v: 1, xid: xid.xid, author: index, signature: xid.signature }],
+    [xid, wallet], [wallet, null], [null, wallet], [wallet, { ...wallet, account: "0x" + "cd".repeat(20) }],
+    [wallet, { ...wallet, signature: "replacement" }]
+  ]) {
+    const { behavior, directory, user, writes } = fixture();
+    behavior.value.creator = creator;
+    const draft = await directory.prepare(user, href);
+    behavior.value.creator = change;
+    await assert.rejects(directory.publish(draft, "Title", ""), /Creator verification changed/);
+    assert.deepEqual(writes, []);
+  }
 });

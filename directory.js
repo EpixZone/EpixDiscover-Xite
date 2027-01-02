@@ -191,7 +191,10 @@ const Discover = (() => {
       const value = this.metadata(draft, title, description);
       sameActor(user, actor(await this.call("siteInfo")));
       signal?.throwIfAborted();
-      reviewed(await this.source.inspect(this.call, href, signal), draft);
+      const file = await this.source.inspect(this.call, href, signal);
+      reviewed(file, draft);
+      check(["v", "kind", "account", "xid", "author", "signature"].every(key => file.creator?.[key] === draft.creator?.[key]),
+        "Creator verification changed. Check the file again before publishing.");
       const state = await this.#current(user, signal);
       allowed(state.counts, address, itemId);
       const key = fileKey(address, itemId);
@@ -240,9 +243,10 @@ const Discover = (() => {
     async verify(user, row, signal) {
       await this.#current(user, signal, row);
       const href = this.source.link(row.address, row.itemId);
-      reviewed(await this.source.inspect(this.call, href, signal), row);
+      const file = await this.source.inspect(this.call, href, signal);
+      reviewed(file, row);
       await this.#current(user, signal, row);
-      return href;
+      return { href, creator: file.creator };
     }
   }
 

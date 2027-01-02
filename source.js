@@ -248,6 +248,82 @@ const DiscoverSource = (() => {
     return type;
   }
 
+  const isSigner = value => valid(value) && value.length === 43;
+
+  function checkFields(proof, fields) {
+    check(Object.keys(proof).length === fields.length && fields.every(key => Object.hasOwn(proof, key)));
+  }
+
+  function checkCreator(proof) {
+    check(record(proof) && (proof.v === 1 || proof.v === 2));
+    if (proof.v === 2 && proof.kind === "wallet") {
+      checkFields(proof, ["v", "kind", "account", "signature"]);
+      const { account, signature } = proof;
+      check(typeof account === "string" && /^0x[a-f0-9]{40}$/.test(account) && account !== "0x" + "0".repeat(40));
+      check(typeof signature === "string" && /^0x[a-f0-9]{130}$/.test(signature));
+      return;
+    }
+    const fields = ["v", "xid", "author", "signature"];
+    if (proof.v === 2) {
+      check(proof.kind === "xid");
+      fields.push("kind");
+    }
+    checkFields(proof, fields);
+    const { xid, author, signature } = proof;
+    check(typeof xid === "string" && /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?\.epix$/.test(xid));
+    check(isSigner(author) && typeof signature === "string" && /^[A-Za-z0-9+/]{87}=$/.test(signature));
+    check(btoa(atob(signature)) === signature);
+  }
+
+  // Hash the stored media type before the viewer applies its fallback.
+  function creatorSubject(source, entry) {
+    const revision = hash.digest(JSON.stringify(["public", entry.sha512, entry.size, entry.name, entry.type || ""]));
+    return { source, scope: "epix-lockr-file-v1", id: entry.id, revision };
+  }
+
+  function activeSigner(snapshot, xid, author) {
+    check(record(snapshot) && !snapshot.error && snapshot.name === xid.slice(0, -5) && snapshot.tld === "epix");
+    check(Array.isArray(snapshot.identities) && snapshot.identities.length <= 64);
+    const keys = new Map();
+    for (const identity of snapshot.identities) {
+      check(isSigner(identity?.address) && !keys.has(identity.address));
+      keys.set(identity.address, identity.active === true && identity.revoked_at === 0 && identity.revoked_at_time === 0);
+    }
+    return keys.get(author) === true;
+  }
+
+  async function verifyLegacyCreator(call, address, entry, signal) {
+    const { xid, author, signature } = entry.creator;
+    const payload = JSON.stringify(["Epix Lockr file creator", 1, address, entry.id, entry.sha512,
+      entry.size, entry.name, entry.type || "", xid, author]);
+    check(await call("ecdsaVerify", [payload, author, signature]) === true);
+    signal?.throwIfAborted();
+    const snapshot = await call("xidResolveName", [xid]);
+    check(activeSigner(snapshot, xid, author));
+  }
+
+  // Only owner-pinned objects have a single signed file digest. Keep the
+  // checked proof for review and never retry a failed v2 check as v1.
+  async function creatorOf(call, address, entry, signal) {
+    if (!Object.hasOwn(entry, "creator")) return null;
+    try {
+      check(entry.layout === 3 || entry.layout === 4);
+      check(entry.type === undefined || (typeof entry.type === "string" && entry.type.length <= 160));
+      const proof = entry.creator;
+      checkCreator(proof);
+      if (proof.v === 1) {
+        await verifyLegacyCreator(call, address, entry, signal);
+      } else {
+        const subject = creatorSubject(address, entry);
+        check(await call("creatorVerify", { subject, proof }) === true);
+      }
+      return Object.freeze(proof);
+    } catch {
+      signal?.throwIfAborted();
+      return null;
+    }
+  }
+
   async function inspect(call, href, signal) {
     const ref = parse(href);
     check(ref, "Choose a public Lockr file link without a password or extra parameters.");
@@ -267,8 +343,9 @@ const DiscoverSource = (() => {
     const names = ancestors(folders, entry.folder ?? null);
     const revision = Object.hasOwn(entry, "layout") ? await objectRevision(root, entry, names, source.read)
       : chunkRevision(root, entry);
+    const creator = await creatorOf(call, ref.address, entry, signal);
     check(await source.root(false) === raw, changed);
-    return { ...ref, name: entry.name, type: media(entry), size: entry.size, revision };
+    return { ...ref, name: entry.name, type: media(entry), size: entry.size, revision, creator };
   }
 
   return { parse, link, inspect };

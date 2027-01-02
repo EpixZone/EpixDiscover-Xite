@@ -138,7 +138,7 @@ test("a large public file uses one lookup, one public folder and one pinned meta
   const f = fixture();
   const portable = "http://localhost:8899/" + hybrid + "/?file=" + itemId;
   assert.deepEqual(await source.inspect(f.call, portable), {
-    address:hybrid, itemId, name:"Clip.mp4", type:"video/mp4", size:2 ** 40, revision:digest("file")
+    address:hybrid, itemId, name:"Clip.mp4", type:"video/mp4", size:2 ** 40, revision:digest("file"), creator:null
   });
   const pages = [catalogPath, lookupPath, f.page, f.manifest];
   assert.deepEqual(f.calls, ["corsPermission", "fileGet content.json",
@@ -266,4 +266,171 @@ test("a signed child page must belong to this authority, with a matching optiona
     mutate(f);
     await assert.rejects(f.inspect(), /Invalid|changed/);
   }
+});
+
+const proof = { v: 1, xid: "artist.epix", author: legacy, signature: Buffer.alloc(65, 1).toString("base64") };
+const xidProof = { ...proof, v: 2, kind: "xid" };
+const walletProof = { v: 2, kind: "wallet", account: "0x" + "ab".repeat(20), signature: "0x" + "12".repeat(64) + "1b" };
+const linkedKey = { address: legacy, active: true, revoked_at: 0, revoked_at_time: 0 };
+const snapshot = { name: "artist", tld: "epix", identities: [linkedKey] };
+
+// Match the precise signed bytes, independent of Discover's type inference.
+function attributed(options, creator = proof) {
+  const f = fixture(options);
+  f.update({ creator });
+  const requests = [];
+  const inspect = (overrides, signal) => source.inspect((cmd, params) => {
+    if (!["ecdsaVerify", "xidResolveName", "creatorVerify"].includes(cmd)) return f.call(cmd, params);
+    requests.push([cmd, params]);
+    if (overrides?.[cmd]) return overrides[cmd](params);
+    return cmd === "xidResolveName" ? snapshot : true;
+  }, source.link(f.root.address, itemId), signal);
+  return { ...f, requests, inspect };
+}
+
+test("a creator signs the exact public file metadata under an active xID", async () => {
+  for (const [layout, indexed, type] of [[3, true, "video/mp4"], [4, false, undefined]]) {
+    const f = attributed({ layout, indexed, type });
+    const result = await f.inspect();
+    const signed = JSON.stringify(["Epix Lockr file creator", 1, hybrid, itemId, digest("file"),
+      2 ** 40, "Clip.mp4", type || "", proof.xid, legacy]);
+    assert.deepEqual(f.requests, [
+      ["ecdsaVerify", [signed, legacy, proof.signature]], ["xidResolveName", [proof.xid]]
+    ]);
+    assert.deepEqual(result.creator, proof);
+    assert.equal(result.type, "video/mp4");
+    assert.equal(f.calls.at(-1), "fileGet content.json");
+  }
+});
+
+test("wallet and xID verification use the same public Lockr subject without extra grants", async () => {
+  for (const [creator, layout, indexed, type] of [[walletProof, 3, true, "video/mp4"], [xidProof, 4, false, undefined]]) {
+    const f = attributed({ layout, indexed, type, name: "Été.mp4" }, creator);
+    const result = await f.inspect();
+    const revision = createHash("sha256").update(JSON.stringify([
+      "public", digest("file"), 2 ** 40, "Été.mp4", type || ""
+    ])).digest("hex");
+    const subject = { source: hybrid, scope: "epix-lockr-file-v1", id: itemId, revision };
+    assert.deepEqual(f.requests, [["creatorVerify", { subject, proof: creator }]]);
+    assert.deepEqual(result.creator, creator);
+    assert.ok(Object.isFrozen(result.creator));
+    assert.equal(result.type, "video/mp4");
+    assert.equal(f.calls.filter(cmd => cmd === "corsPermission").length, 1);
+    assert.equal(f.calls.at(-1), "fileGet content.json");
+  }
+});
+
+test("ambiguous or malformed v2 claims are discarded before verification", async () => {
+  const cases = [
+    { v: "2" }, { v: 1 }, { v: 3 }, { kind: "xid" }, { kind: "other" }, { xid: proof.xid },
+    { account: "0x" + "Ab".repeat(20) }, { account: "0x" + "0".repeat(40) },
+    { account: walletProof.account.slice(0, -1) }, { account: [walletProof.account] },
+    { signature: walletProof.signature.slice(2) }, { signature: "0x" + "Ab".repeat(65) }, { signature: proof.signature }
+  ].map(change => ({ ...walletProof, ...change }));
+  cases.push({ ...xidProof, account: walletProof.account }, { ...xidProof, kind: "wallet" },
+    { ...xidProof, author: hybrid }, { ...xidProof, signature: walletProof.signature },
+    { ...xidProof, signature: "B".repeat(87) + "=" });
+  for (const creator of cases) {
+    const f = attributed({}, creator);
+    assert.equal((await f.inspect()).creator, null);
+    assert.deepEqual(f.requests, []);
+  }
+});
+
+test("failed v2 verification never falls back or blocks the public file", async () => {
+  for (const creator of [walletProof, xidProof]) {
+    for (const reply of [false, "true", { error: "unsupported" }, { valid: true }, null, new Error("offline")]) {
+      const f = attributed({}, creator);
+      const result = await f.inspect({ creatorVerify: () => reply instanceof Error ? Promise.reject(reply) : reply });
+      assert.equal(result.creator, null);
+      assert.equal(result.revision, digest("file"));
+      assert.deepEqual(f.requests.map(([cmd]) => cmd), ["creatorVerify"]);
+    }
+  }
+});
+
+test("a copied wallet proof binds to the source, digest, size, name and stored media type", async () => {
+  const original = attributed({}, walletProof);
+  await original.inspect();
+  const signed = original.requests[0][1].subject;
+  const creatorVerify = ({ subject }) => subject.source === signed.source && subject.revision === signed.revision;
+  for (const changes of [
+    { address: legacy }, { sha512: digest("new") }, { size: 400 }, { name: "Rename.mp4" }, { type: "video/mp4" }
+  ]) {
+    const f = attributed(changes, walletProof);
+    assert.equal((await f.inspect({ creatorVerify })).creator, null);
+    assert.equal(f.requests.length, 1);
+  }
+});
+
+test("copying a valid creator proof onto a different source or revision cannot carry verification over", async () => {
+  const original = attributed();
+  await original.inspect();
+  const signed = original.requests[0][1][0];
+  const ecdsaVerify = ([payload]) => payload === signed;
+  for (const changed of [
+    { address: legacy }, { sha512: digest("new") }, { size: 400 }, { name: "Rename.mp4" }, { type: "video/mp4" }
+  ]) {
+    const f = attributed(changed);
+    assert.equal((await f.inspect({ ecdsaVerify })).creator, null);
+    assert.equal(f.requests.length, 1);
+  }
+});
+
+test("malformed claims and legacy entries cannot initiate identity requests", async () => {
+  const cases = [
+    { v: 2 }, { extra: "" }, { xid: "other.tld" }, { xid: ["artist.epix"] }, { xid: "artist.epix " },
+    { author: hybrid }, { author: legacy.slice(0, -1) + "q" }, { signature: "invalid" }
+  ].map(change => attributed({}, { ...proof, ...change }));
+  cases.push(attributed({}, null), attributed({ type: [] }), attributed({layout: null, size: 8}));
+  for (const f of cases) {
+    assert.equal((await f.inspect()).creator, null);
+    assert.deepEqual(f.requests, []);
+  }
+});
+
+test("failed signature checks cannot prompt xID lookups or block reading a public file", async () => {
+  for (const ecdsaVerify of [() => false, () => "true", () => Promise.reject(new Error("offline"))]) {
+    const f = attributed();
+    const result = await f.inspect({ ecdsaVerify });
+    assert.equal(result.creator, null);
+    assert.equal(result.revision, digest("file"));
+    assert.deepEqual(f.requests.map(([cmd]) => cmd), ["ecdsaVerify"]);
+  }
+});
+
+test("missing, inactive, duplicate, revoked and mismatched signers stay unverified", async () => {
+  const invalid = [
+    { error: "unavailable" }, { name: "other" }, { tld: "other" }, { identities: [] },
+    { identities: [linkedKey, linkedKey] }, { identities: [linkedKey, null] },
+    ...[{ active: false }, { active: 1 }, { revoked_at: 1 }, { revoked_at_time: 1 },
+      { revoked_at_time: undefined }, { address: "epix1qgpqyqszqgpqyqszqgpqyqszqgpqyqszkufwp3" }]
+      .map(change => ({ identities: [{ ...linkedKey, ...change }] }))
+  ];
+  for (const change of invalid) {
+    const result = await attributed().inspect({ xidResolveName: () => ({ ...snapshot, ...change }) });
+    assert.equal(result.creator, null);
+  }
+  const result = await attributed().inspect({ xidResolveName: () => Promise.reject(new Error("offline")) });
+  assert.equal(result.creator, null);
+});
+
+test("a cancellation or a signed root change during creator verification discards the check", async () => {
+  const controller = new AbortController();
+  const first = attributed();
+  await assert.rejects(first.inspect({ ecdsaVerify() {
+    controller.abort();
+    return true;
+  } }, controller.signal), { name: "AbortError" });
+  assert.equal(first.requests.length, 1);
+  const second = attributed();
+  await assert.rejects(second.inspect({ xidResolveName() {
+    second.root.modified = 10;
+    return snapshot;
+  } }), /changed/);
+  const wallet = attributed({}, walletProof);
+  await assert.rejects(wallet.inspect({ creatorVerify() {
+    wallet.root.modified = 11;
+    return true;
+  } }), /changed/);
 });

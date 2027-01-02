@@ -211,6 +211,15 @@
     return group("fields", node("small", "Source Lockr"), node("code", row.address), node("small", "File ID"), node("code", row.itemId));
   }
 
+  function creatorInfo(creator) {
+    if (!creator) return node("small", "No verified creator for this version.", "creator");
+    const wallet = creator.kind === "wallet";
+    const name = wallet ? creator.account : creator.xid;
+    const signer = wallet ? "wallet" : "xID";
+    return group("creator verified", node("strong", "Verified creator · " + name),
+      node("small", "This " + signer + " signed this file version. A signature does not prove copyright ownership."));
+  }
+
   function details(row) {
     const user = state.user;
     const tallies = [];
@@ -218,7 +227,7 @@
     if (row.xid === user.name) {
       buttons.append(button("Edit listing", () => publish(row)), button("Withdraw", () => withdraw(row)));
     }
-    const note = node("p", "Opening checks the signed file details. EpixNet may ask for read access to this Lockr.", "note");
+    const note = node("p", "Opening checks the file details and any creator signature. EpixNet may ask for read access to this Lockr.", "note");
     if (state.moderation) {
       const file = state.counts.get(row.key);
       const parent = state.counts.get(row.parent);
@@ -236,7 +245,7 @@
 
   function openFile(user, row, viewer) {
     return task("Checking the public file…", async signal => {
-      const href = await directory.verify(user, row, signal);
+      const { href, creator } = await directory.verify(user, row, signal);
       signal.throwIfAborted();
       const url = frame.localUrl(href);
       if (!url) throw new Error("Cannot determine your local EpixNet address.");
@@ -250,7 +259,7 @@
         files.mount(preview, { manualPictures: true });
         detach = () => files.closeIn(preview);
       }
-      viewer.replaceChildren(node("small", "File verified. Only open files from sources you trust."),
+      viewer.replaceChildren(creatorInfo(creator), node("small", "File details match. Only open files from sources you trust."),
         preview, open, node("small", "Share this link on any EpixNet node"), node("code", href));
       message("");
     });
@@ -326,7 +335,8 @@
         message(error.message, true);
       }
     };
-    show("Listing details", group("meta", icon(Discover.kind(draft.type)), draft.name, size(draft.size)), form);
+    show("Listing details", group("meta", icon(Discover.kind(draft.type)), draft.name, size(draft.size)),
+      creatorInfo(draft.creator), form);
     composing = true;
   }
 
@@ -336,7 +346,7 @@
       return save(signal => directory.publish(draft, value.title, value.description, signal),
         "Listing signed by " + user.name + ". EpixNet will sync it with peers.");
     }, "primary");
-    show("Review listing", card(value), source(draft),
+    show("Review listing", card(value), creatorInfo(draft.creator), source(draft),
       node("p", "Publish as " + user.name + " in this directory? This replaces any listing you already made here for this file."),
       node("code", user.address), group("actions", button("Edit", () => edit(user, draft, value)), submit));
     composing = true;

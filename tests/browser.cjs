@@ -335,6 +335,98 @@ async function run(page) {
   assert.deepEqual(failures, []);
 }
 
+function creatorFixture(creator) {
+  const node = fixture();
+  const version = digest("abc");
+  const entry = { id: own, layout: 3, name: "Notes.txt", type: "text/plain", size: 3, sha512: version, creator };
+  const manifest = "data/public/content.json";
+  const child = JSON.stringify({ address, inner_path: manifest,
+    files_optional: { [entry.name]: { size: 3, sha512: version } } });
+  const files = JSON.stringify({ version: 1, files: [entry] });
+  const signed = JSON.stringify({ address, merged_type: "EpixLockr",
+    files: { [path]: { size: Buffer.byteLength(files), sha512: digest(files) } },
+    includes: { [manifest]: { optional_page: true, files_allowed: "^$", includes_allowed: false, page_sha512: digest(child) } }
+  });
+  const docs = new Map([["content.json", signed], [path, files], [manifest, child]]);
+  const identity = { address, active: true, revoked_at: 0, revoked_at_time: 0 };
+  const call = node.call;
+  node.call = (cmd, params) => {
+    if (cmd === "creatorVerify") {
+      const revision = createHash("sha256").update(JSON.stringify(["public", version, 3, entry.name, entry.type])).digest("hex");
+      const subject = { source: address, scope: "epix-lockr-file-v1", id: own, revision };
+      assert.deepEqual(params, { subject, proof: creator });
+      node.calls.push([cmd, params]);
+      return identity.revoked_at === 0;
+    }
+    if (cmd === "ecdsaVerify") {
+      assert.deepEqual(params, [JSON.stringify(["Epix Lockr file creator", 1, address, own,
+        version, 3, entry.name, entry.type, creator.xid, address]), address, creator.signature]);
+      return true;
+    }
+    if (cmd === "xidResolveName") {
+      assert.deepEqual(params, [creator.xid]);
+      node.calls.push([cmd, params]);
+      return { name: "artist", tld: "epix", identities: [identity] };
+    }
+    if (cmd === "fileGet" || cmd === "fileNeed") {
+      const inner = params.inner_path.slice(("cors-" + address + "/").length);
+      assert.ok(docs.has(inner));
+      return cmd === "fileGet" ? docs.get(inner) : "ok";
+    }
+    return call(cmd, params);
+  };
+  return { node, identity };
+}
+
+async function checkCreator(page, creator) {
+  const failures = [];
+  const { node, identity } = creatorFixture(creator);
+  const name = creator.account ?? creator.xid;
+  const verify = creator.v === 1 ? "xidResolveName" : "creatorVerify";
+  const frame = await mount(page, node, failures);
+  const dialog = frame.getByRole("dialog");
+  const button = (name, scope = dialog) => scope.getByRole("button", { name, exact: true });
+  const badge = dialog.getByText("Verified creator · " + name, { exact: true });
+  await button("Publish a file", frame).click();
+  assert.equal(node.requests(verify).length, 0);
+  await dialog.getByLabel("Lockr file link").fill("epix://" + address + "/?file=" + own);
+  await button("Check file").click();
+  await badge.waitFor();
+  await button("Review listing").click();
+  await badge.waitFor();
+  await dialog.getByText(/Publish as reader\.epix/).waitFor();
+  await button("Publish listing").click();
+  const row = frame.locator("#results article").filter({ hasText: "Notes.txt" });
+  await row.waitFor();
+  assert.equal(node.requests(verify).length, 2);
+  const published = JSON.stringify(node.requests("communityIndexPut"));
+  assert.ok(!published.includes(name) && !published.includes(creator.signature));
+  assert.ok(!(await row.innerText()).includes(name));
+  await button("Details", row).click();
+  await dialog.getByText(/Listed by reader\.epix/).waitFor();
+  assert.equal(await badge.count(), 0);
+  await button("Check and open").click();
+  await badge.waitFor();
+  assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  await button("Close").click();
+  identity.revoked_at = 120;
+  await button("Details", row).click();
+  await button("Check and open").click();
+  await dialog.getByText("No verified creator for this version.", { exact: true }).waitFor();
+  await dialog.getByRole("link", { name: "Open in Lockr" }).waitFor();
+  assert.ok(!(await dialog.innerText()).includes(name));
+  assert.equal(node.requests(verify).length, 4);
+  if (creator.v === 2) assert.equal(node.requests("xidResolveName").length, 0);
+  assert.deepEqual(failures, []);
+}
+
+const originalCreator = { v: 1, xid: "artist.epix", author: address, signature: Buffer.alloc(65, 1).toString("base64") };
+const creators = [
+  originalCreator,
+  { ...originalCreator, v: 2, kind: "xid" },
+  { v: 2, kind: "wallet", account: "0x" + "34ab".repeat(10), signature: "0x" + "34".repeat(64) + "1b" }
+];
+
 test("Discover through the EpixNet wrapper", async t => {
   const browser = await chromium.launch();
   try {
@@ -343,6 +435,14 @@ test("Discover through the EpixNet wrapper", async t => {
         const page = await browser.newPage({viewport:{width,height}, isMobile: width < 600, serviceWorkers:"block"});
         page.setDefaultTimeout(5000);
         try { await run(page); }
+        finally { await page.close(); }
+      });
+    }
+    for (const creator of creators) {
+      await t.test("recheck creator on open for " + (creator.kind || "legacy xID"), async () => {
+        const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, serviceWorkers: "block" });
+        page.setDefaultTimeout(5000);
+        try { await checkCreator(page, creator); }
         finally { await page.close(); }
       });
     }
